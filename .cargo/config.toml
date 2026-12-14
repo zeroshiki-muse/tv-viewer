@@ -1,0 +1,5 @@
+# Link libcef.so from the executable's own directory (bundle_cef.sh copies
+# the CEF runtime files next to the binary), so the app runs without
+# LD_LIBRARY_PATH. $ORIGIN is expanded by the dynamic loader.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]

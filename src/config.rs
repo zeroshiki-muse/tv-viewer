@@ -25,6 +25,14 @@ pub struct Channel {
     pub freq_mhz: f64,
 }
 
+/// Internet TV / live streaming channel (CEF web view).
+#[derive(Debug, Clone, Deserialize)]
+pub struct WebChannel {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     #[serde(default = "default_ppm")]
@@ -44,6 +52,9 @@ pub struct Config {
     #[serde(default)]
     pub audio_mode: Option<String>,
     pub channel: Vec<Channel>,
+    /// Internet TV / live streaming channels (CEF). Empty = none.
+    #[serde(default)]
+    pub web: Vec<WebChannel>,
 }
 
 fn default_ppm() -> f64 {
@@ -62,7 +73,8 @@ impl Config {
     }
 
     /// Where channels.toml lives: --channels arg, ./channels.toml,
-    /// ~/isdbt-viewer/channels.toml, or next to the executable.
+    /// ~/tv-viewer/channels.toml (or ~/isdbt-viewer/channels.toml for
+    /// the old name), or next to the executable.
     pub fn find_config(arg: Option<&str>) -> Option<PathBuf> {
         if let Some(p) = arg {
             let p = PathBuf::from(p);
@@ -75,9 +87,11 @@ impl Config {
             return Some(cwd);
         }
         if let Ok(home) = std::env::var("HOME") {
-            let p = PathBuf::from(home).join("isdbt-viewer/channels.toml");
-            if p.exists() {
-                return Some(p);
+            for name in ["tv-viewer/channels.toml", "isdbt-viewer/channels.toml"] {
+                let p = PathBuf::from(&home).join(name);
+                if p.exists() {
+                    return Some(p);
+                }
             }
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -93,6 +107,10 @@ impl Config {
 
     pub fn channel(&self, id: &str) -> Option<&Channel> {
         self.channel.iter().find(|c| c.id == id)
+    }
+
+    pub fn web_channel(&self, id: &str) -> Option<&WebChannel> {
+        self.web.iter().find(|w| w.id == id)
     }
 
     /// Frequency to request from the tuner, in Hz, with the ppm correction.

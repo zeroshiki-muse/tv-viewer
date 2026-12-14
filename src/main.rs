@@ -9,13 +9,14 @@
 // env_logger); those libraries remain under their own licenses.
 // See NOTICE.md.
 
-//! isdbt-viewer: watch Japanese 1seg (ISDB-T) live via RTL-SDR + gr-isdbt-jp (rx1seg).
+//! tv-viewer: watch Japanese 1seg (ISDB-T) live via RTL-SDR + gr-isdbt-jp (rx1seg),
+//! plus internet TV / live streaming via an embedded Chromium (CEF) web view.
 //!
 //! Modes:
-//!   isdbt-viewer                          GUI (live, pick a channel)
-//!   isdbt-viewer --file <ts>              GUI, play a recorded TS file
-//!   isdbt-viewer --play-file <ts>         headless decode test (+ PNG)
-//!   isdbt-viewer --live-test <ch> [secs]  headless live receive test
+//!   tv-viewer                          GUI (live, pick a channel)
+//!   tv-viewer --file <ts>              GUI, play a recorded TS file
+//!   tv-viewer --play-file <ts>         headless decode test (+ PNG)
+//!   tv-viewer --live-test <ch> [secs]  headless live receive test
 
 mod app;
 mod audio;
@@ -23,6 +24,7 @@ mod config;
 mod player;
 mod receiver;
 mod vaapi;
+mod web;
 
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
@@ -40,6 +42,11 @@ use player::{HwAccel, Player, PlayerEvent};
 use receiver::{Rx1segReceiver, Receiver};
 
 fn main() -> Result<()> {
+    // CEF helper processes (renderer, GPU, ...) re-exec this binary:
+    // run them and exit before doing anything else.
+    if web::cef_subprocess_main() {
+        return Ok(());
+    }
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
     let mut play_file: Option<String> = None;
@@ -52,6 +59,7 @@ fn main() -> Result<()> {
     let mut live_decode: Option<String> = None;
     let mut sync_log: Option<String> = None;
     let mut audio_delay_arg: Option<i64> = None;
+    let mut web_arg: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -81,6 +89,10 @@ fn main() -> Result<()> {
             "--file" => {
                 i += 1;
                 file_mode = Some(args.get(i).context("--file needs a path")?.clone());
+            }
+            "--web" => {
+                i += 1;
+                web_arg = Some(args.get(i).context("--web needs a channel id")?.clone());
             }
             "--channels" => {
                 i += 1;
@@ -190,11 +202,20 @@ fn main() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([960.0, 640.0])
-            .with_title("isdbt-viewer — 1seg"),
+            .with_title("tv-viewer"),
         ..Default::default()
     };
-    eframe::run_native(
-        "isdbt-viewer",
+    // CEF (web channels): initialize before the event loop; if it fails,
+    // 1seg still works and the Web row is hidden.
+    let cef_available = match web::init() {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("CEF unavailable, web channels disabled: {e:#}");
+            false
+        }
+    };
+    let result = eframe::run_native(
+        "tv-viewer",
         options,
         Box::new(move |_cc| {
             Ok(Box::new(app::ViewerApp::new(
@@ -203,28 +224,35 @@ fn main() -> Result<()> {
                 file_mode,
                 hwaccel,
                 audio_delay_ms,
+                cef_available,
+                web_arg,
             ))
                 as Box<dyn eframe::App>)
         }),
-    )
-    .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
+    );
+    if cef_available {
+        web::shutdown();
+    }
+    result.map_err(|e| anyhow::anyhow!("eframe error: {e}"))
 }
 
 fn print_help() {
     eprintln!(
-        "isdbt-viewer: watch Japanese 1seg live (RTL-SDR + gr-isdbt-jp (rx1seg))\n\
+        "tv-viewer: watch Japanese 1seg live (RTL-SDR + gr-isdbt-jp (rx1seg))\n\
+         and internet TV / live streaming (embedded Chromium/CEF)\n\
          \n\
          Usage:\n\
-         \x20 isdbt-viewer                       GUI, live (pick a channel)\n\
-         \x20 isdbt-viewer --file <ts>           GUI, play a recorded TS file\n\
-         \x20 isdbt-viewer --play-file <ts>      headless decode test (prints stats, saves a PNG)\n\
-         \x20 isdbt-viewer --live-test <ch> [s]  headless live receive test\n\
-         \x20 isdbt-viewer --live-decode <ch> [s] headless live receive + decode test\n\
-         \x20 isdbt-viewer --sync-log <ch> [s]    headless A/V sync measurement (CSV + summary)\n\
-         \x20 isdbt-viewer --channels <path>     channels.toml location\n\
+         \x20 tv-viewer                       GUI, live (pick a channel)\n\
+         \x20 tv-viewer --file <ts>           GUI, play a recorded TS file\n\
+         \x20 tv-viewer --web <id>            GUI, start on a web channel (e.g. youtube-live)\n\
+         \x20 tv-viewer --play-file <ts>      headless decode test (prints stats, saves a PNG)\n\
+         \x20 tv-viewer --live-test <ch> [s]  headless live receive test\n\
+         \x20 tv-viewer --live-decode <ch> [s] headless live receive + decode test\n\
+         \x20 tv-viewer --sync-log <ch> [s]    headless A/V sync measurement (CSV + summary)\n\
+         \x20 tv-viewer --channels <path>     channels.toml location\n\
          \n\
          Options:\n\
-         \x20 --png-out <path>   PNG output for --play-file (default: /tmp/isdbt-viewer-frame.png)\n\
+         \x20 --png-out <path>   PNG output for --play-file (default: /tmp/tv-viewer-frame.png)\n\
          \x20 --hwaccel none|vaapi  hardware decoding (default none; overrides channels.toml)\n\
          \x20 --audio-delay-ms <n>  A/V sync trim in ms (default 0; overrides channels.toml)\n\
          \x20   positive delays video (use when lips move before the sound)"
@@ -233,7 +261,7 @@ fn print_help() {
 
 /// Headless decode test: decode a recorded TS, report stats, save one PNG.
 fn play_file_test(path: &str, png_out: Option<&str>, hwaccel: HwAccel) -> Result<()> {
-    let png_path = png_out.unwrap_or("/tmp/isdbt-viewer-frame.png");
+    let png_path = png_out.unwrap_or("/tmp/tv-viewer-frame.png");
     let (tx, rx) = mpsc::sync_channel::<PlayerEvent>(1024);
     let (atx, arx) = mpsc::channel::<player::AudioChunk>();
     let mut player = Player::start(path.to_string(), 48000, 2, true, hwaccel, tx, atx);
@@ -398,7 +426,7 @@ fn live_decode_mode(
     }
     let idx = if frames.len() > 75 { 75 } else { frames.len() - 1 };
     let frame = &frames[idx];
-    let png_path = "/tmp/isdbt-viewer-live.png";
+    let png_path = "/tmp/tv-viewer-live.png";
     player::save_png(&frame.rgb, frame.width, frame.height, png_path)?;
     println!(
         "saved PNG: {png_path} ({}x{}, frame #{idx} of {}) decoder={decoder}",

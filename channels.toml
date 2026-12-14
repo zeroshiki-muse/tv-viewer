@@ -56,3 +56,48 @@ freq_mhz = 551.142857
 id = "ch27"
 name = "NHK G"
 freq_mhz = 557.142857
+
+# Internet TV / live streaming (CEF web view). Login is not needed to
+# watch any of these (some features need a login inside the browser).
+# TVer / ABEMA / NHK ONE use Widevine DRM (needs Chrome's Widevine CDM;
+# see README). TBS FREE is catch-up/VOD, not a 24h live stream — TBS
+# live is on TVer's real-time streaming instead.
+[[web]]
+id = "rchannel"
+name = "Rチャンネル"
+url = "https://channel.rakuten.co.jp/"
+
+[[web]]
+id = "tver"
+name = "TVer"
+url = "https://tver.jp/"
+
+[[web]]
+id = "abema"
+name = "ABEMA"
+url = "https://abema.tv/"
+
+[[web]]
+id = "youtube"
+name = "YouTube Live"
+url = "https://www.youtube.com/feed/live"
+
+[[web]]
+id = "nhkone"
+name = "NHK ONE"
+url = "https://www.web.nhk/tv/g1"
+
+[[web]]
+id = "tbsfree"
+name = "TBS FREE"
+url = "https://cu.tbs.co.jp/"
+
+[[web]]
+id = "niconico"
+name = "ニコニコ生放送"
+url = "https://live.nicovideo.jp/"
+
+[[web]]
+id = "twitch"
+name = "Twitch"
+url = "https://www.twitch.tv/"

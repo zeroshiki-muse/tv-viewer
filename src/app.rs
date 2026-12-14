@@ -23,9 +23,11 @@ use crate::player::VideoScheduler;
 use eframe::egui;
 
 use crate::audio::{AudioMode, AudioOutput};
-use crate::config::{Channel, Config};
+use crate::config::{Channel, Config, WebChannel};
 use crate::player::{AudioChunk, HwAccel, Player, PlayerEvent, ServiceInfo, StreamInfo, VideoFrame};
 use crate::receiver::{FileReceiver, Rx1segReceiver, Receiver};
+use crate::web::{self, WebBrowser};
+use cef::{KeyEvent, KeyEventType, MouseButtonType};
 
 pub struct ViewerApp {
     config: Arc<Config>,
@@ -63,6 +65,18 @@ pub struct ViewerApp {
     current: Option<Channel>,
     texture: Option<egui::TextureHandle>,
     video_size: (u32, u32),
+    /// CEF initialized (web channels available).
+    cef_available: bool,
+    /// Web browser (CEF), created lazily on the first web channel.
+    web: Option<WebBrowser>,
+    /// Current web channel (mutually exclusive with 1seg `current`).
+    current_web: Option<WebChannel>,
+    web_texture: Option<egui::TextureHandle>,
+    web_size: (u32, u32),
+    web_frame_serial: u64,
+    /// Mouse buttons held down over the web tile (primary, secondary,
+    /// middle) — for click edge detection when forwarding to CEF.
+    web_mouse_down: [bool; 3],
     stream_info: Option<StreamInfo>,
     service_info: ServiceInfo,
     status: String,
@@ -87,6 +101,8 @@ impl ViewerApp {
         file_mode: Option<String>,
         hwaccel: HwAccel,
         audio_delay_ms: i64,
+        cef_available: bool,
+        startup_web: Option<String>,
     ) -> Self {
         // Bounded video channel: when the scheduler is full the GUI stops
         // draining and the decoder is throttled (backpressure). Audio has
@@ -120,7 +136,7 @@ impl ViewerApp {
             first_video_pts: None,
             last_shown_pts: None,
             audio_fwd_samples: 0,
-            chunk_csv: std::fs::File::create("/tmp/isdbt-audio-chunks.csv").ok().map(
+            chunk_csv: std::fs::File::create("/tmp/tv-viewer-audio-chunks.csv").ok().map(
                 |f| {
                     use std::io::Write;
                     let mut w = std::io::BufWriter::new(f);
@@ -139,6 +155,13 @@ impl ViewerApp {
             current: None,
             texture: None,
             video_size: (0, 0),
+            cef_available,
+            web: None,
+            current_web: None,
+            web_texture: None,
+            web_size: (0, 0),
+            web_frame_serial: 0,
+            web_mouse_down: [false; 3],
             stream_info: None,
             service_info: ServiceInfo::default(),
             status: String::from("起動しました"),
@@ -166,6 +189,15 @@ impl ViewerApp {
         }
         if let Some(path) = file_mode {
             app.start_file(&path);
+        } else if let Some(web_id) = startup_web {
+            if let Some(w) = config.web_channel(&web_id).cloned() {
+                app.start_web_channel(&w);
+            } else {
+                log::warn!("unknown web channel {web_id:?}, starting ch27 instead");
+                if let Some(ch) = config.channel("ch27").or(config.channel.first()).cloned() {
+                    app.start_channel(&ch);
+                }
+            }
         } else if let Some(ch) = config.channel("ch27").or(config.channel.first()).cloned() {
             app.start_channel(&ch);
         }
@@ -186,6 +218,40 @@ impl ViewerApp {
             }
         }
         self.start_player(Box::new(receiver), channel.clone());
+    }
+
+    fn start_web_channel(&mut self, channel: &WebChannel) {
+        self.stop_playback();
+        if !self.cef_available {
+            self.status = "Web (CEF) が利用できません".to_string();
+            return;
+        }
+        // Create the browser lazily; reuse it for later switches.
+        if self.web.is_none() {
+            match WebBrowser::new(
+                &channel.url,
+                960,
+                540,
+                self.audio_tx.clone(),
+                self.audio_rate,
+                self.audio_channels,
+            ) {
+                Ok(b) => self.web = Some(b),
+                Err(e) => {
+                    self.status = format!("Webブラウザの起動に失敗: {e:#}");
+                    log::error!("web browser create failed: {e:#}");
+                    return;
+                }
+            }
+        }
+        if let Some(web) = &self.web {
+            web.load_url(&channel.url);
+        }
+        self.current_web = Some(channel.clone());
+        self.current = None;
+        self.playing = true; // drives the repaint loop (pump + frames)
+        self.status = format!("Web: {} {}", channel.id, channel.name);
+        log::info!("web channel -> {} {}", channel.id, channel.url);
     }
 
     fn start_file(&mut self, path: &str) {
@@ -253,6 +319,16 @@ impl ViewerApp {
         }
         self.playing = false;
         self.current = None;
+        // Stop web media: navigate to about:blank so a web stream does
+        // not keep playing behind the 1seg picture.
+        if let Some(web) = &self.web {
+            web.load_url("about:blank");
+        }
+        self.current_web = None;
+        self.web_texture = None;
+        self.web_size = (0, 0);
+        self.web_frame_serial = 0;
+        self.web_mouse_down = [false; 3];
         // Silence now: the old channel's queued audio must not bleed into
         // the next channel (it would also offset the new audio clock).
         if let Some(audio) = &self.audio {
@@ -298,6 +374,162 @@ impl ViewerApp {
             self.texture =
                 Some(ctx.load_texture("video", image, egui::TextureOptions::default()));
         }
+    }
+
+    /// Web (CEF) video tile: draw the latest painted frame, resize the
+    /// CEF view to the tile, and forward pointer/keyboard input.
+    fn show_web_video(&mut self, ui: &mut egui::Ui) {
+        let Some(tex) = self.web_texture.clone() else {
+            ui.centered_and_justified(|ui| {
+                ui.label("Web読み込み中…");
+            });
+            return;
+        };
+        let avail = ui.available_size();
+        let mut size = avail;
+        if avail.x / 16.0 < avail.y / 9.0 {
+            size.y = avail.x * 9.0 / 16.0;
+        } else {
+            size.x = avail.y * 16.0 / 9.0;
+        }
+        // Resize the CEF view to the tile size (clamped).
+        let vw = (size.x as u32).clamp(320, 1280);
+        let vh = (size.y as u32).clamp(180, 720);
+        if let Some(web) = &self.web {
+            web.resize(vw, vh);
+        }
+        let inner =
+            ui.centered_and_justified(|ui| ui.add(egui::Image::new(&tex).fit_to_exact_size(size)));
+        self.forward_web_input(ui, inner.inner.rect);
+    }
+
+    /// Forward egui pointer/keyboard input over the web tile to CEF.
+    fn forward_web_input(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        // Gather input state first (no self borrow).
+        let (
+            hover_pos,
+            prim_down,
+            prim_pressed,
+            prim_released,
+            sec_pressed,
+            sec_released,
+            mid_pressed,
+            mid_released,
+            scroll,
+            key_events,
+            modifiers,
+        ) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.hover_pos(),
+                p.button_down(egui::PointerButton::Primary),
+                p.button_pressed(egui::PointerButton::Primary),
+                p.button_released(egui::PointerButton::Primary),
+                p.button_pressed(egui::PointerButton::Secondary),
+                p.button_released(egui::PointerButton::Secondary),
+                p.button_pressed(egui::PointerButton::Middle),
+                p.button_released(egui::PointerButton::Middle),
+                i.smooth_scroll_delta,
+                i.events.clone(),
+                i.modifiers,
+            )
+        });
+        let mut mods: u32 = 0;
+        if modifiers.shift {
+            mods |= web::EVENTFLAG_SHIFT_DOWN;
+        }
+        if modifiers.ctrl {
+            mods |= web::EVENTFLAG_CONTROL_DOWN;
+        }
+        if modifiers.alt {
+            mods |= web::EVENTFLAG_ALT_DOWN;
+        }
+        if modifiers.command {
+            mods |= web::EVENTFLAG_COMMAND_DOWN;
+        }
+        if prim_down {
+            mods |= web::EVENTFLAG_LEFT_MOUSE_BUTTON;
+        }
+        let mut mouse_down = self.web_mouse_down;
+        if let Some(web) = &self.web {
+            if let Some(pos) = hover_pos {
+                if rect.contains(pos) {
+                    let x = (pos.x - rect.left()) as i32;
+                    let y = (pos.y - rect.top()) as i32;
+                    web.mouse_move(x, y, mods);
+                    if prim_pressed {
+                        web.mouse_click(x, y, MouseButtonType::LEFT, false, 1, mods);
+                        mouse_down[0] = true;
+                    }
+                    if prim_released && mouse_down[0] {
+                        web.mouse_click(x, y, MouseButtonType::LEFT, true, 1, mods);
+                        mouse_down[0] = false;
+                    }
+                    if sec_pressed {
+                        web.mouse_click(x, y, MouseButtonType::RIGHT, false, 1, mods);
+                        mouse_down[1] = true;
+                    }
+                    if sec_released && mouse_down[1] {
+                        web.mouse_click(x, y, MouseButtonType::RIGHT, true, 1, mods);
+                        mouse_down[1] = false;
+                    }
+                    if mid_pressed {
+                        web.mouse_click(x, y, MouseButtonType::MIDDLE, false, 1, mods);
+                        mouse_down[2] = true;
+                    }
+                    if mid_released && mouse_down[2] {
+                        web.mouse_click(x, y, MouseButtonType::MIDDLE, true, 1, mods);
+                        mouse_down[2] = false;
+                    }
+                    // Wheel: egui points -> CEF wheel delta (approx. 3x).
+                    if scroll.x != 0.0 || scroll.y != 0.0 {
+                        web.mouse_wheel(
+                            x,
+                            y,
+                            (scroll.x * 3.0) as i32,
+                            (scroll.y * 3.0) as i32,
+                            mods,
+                        );
+                    }
+                }
+            }
+            // Keyboard: typed text + special keys (the page must have
+            // focus; clicking the tile focuses it in CEF).
+            for ev in key_events {
+                match ev {
+                    egui::Event::Text(text) => {
+                        for ch in text.chars() {
+                            let e = KeyEvent {
+                                type_: KeyEventType::CHAR,
+                                character: ch as u16,
+                                unmodified_character: ch as u16,
+                                windows_key_code: char_vk(ch),
+                                modifiers: mods,
+                                ..Default::default()
+                            };
+                            web.key_event(e);
+                        }
+                    }
+                    egui::Event::Key { key, pressed, .. } => {
+                        if let Some(vk) = key_vk(key) {
+                            let e = KeyEvent {
+                                type_: if pressed {
+                                    KeyEventType::RAWKEYDOWN
+                                } else {
+                                    KeyEventType::KEYUP
+                                },
+                                windows_key_code: vk,
+                                modifiers: mods,
+                                ..Default::default()
+                            };
+                            web.key_event(e);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.web_mouse_down = mouse_down;
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
@@ -458,7 +690,43 @@ impl eframe::App for ViewerApp {
         }
         self.stat_last_logic = Some(now);
         self.stat_calls += 1;
+        // Pump CEF (external message pump): needed for rendering, input,
+        // audio and timers, even while the user watches 1seg.
+        if self.cef_available {
+            web::pump();
+        }
         self.drain_events(ctx);
+        // Upload a new web frame, if CEF painted one.
+        if self.current_web.is_some() {
+            if let Some(web) = &self.web {
+                if let Some((w, h, bgra, serial)) = web.latest_frame(self.web_frame_serial) {
+                    self.web_frame_serial = serial;
+                    // BGRA (CEF) -> RGBA (egui).
+                    let mut rgba = Vec::with_capacity(bgra.len());
+                    for px in bgra.chunks_exact(4) {
+                        rgba.push(px[2]);
+                        rgba.push(px[1]);
+                        rgba.push(px[0]);
+                        rgba.push(px[3]);
+                    }
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    let same_size =
+                        self.web_texture.is_some() && self.web_size == (w, h);
+                    if same_size {
+                        if let Some(tex) = self.web_texture.as_mut() {
+                            tex.set(image, egui::TextureOptions::default());
+                        }
+                    } else {
+                        self.web_size = (w, h);
+                        self.web_texture =
+                            Some(ctx.load_texture("web", image, egui::TextureOptions::default()));
+                    }
+                }
+            }
+        }
         if self.playing && now.duration_since(self.stat_last).as_secs_f64() >= 5.0 {
             let clock = self.audio_clock();
             let q = self.audio.as_ref().map(|a| a.queue_frames()).unwrap_or(0);
@@ -532,6 +800,7 @@ impl eframe::App for ViewerApp {
             .unwrap_or(false);
         let current_id = self.current.as_ref().map(|c| c.id.clone());
         let channels = self.config.channel.clone();
+        let web_channels = self.config.web.clone();
 
         egui::Panel::top("channels").show(ui, |ui| {
             // horizontal_wrapped: 9 channels + stop + lock must not be
@@ -576,6 +845,32 @@ impl eframe::App for ViewerApp {
                     }
                 }
             });
+            // Web channels (CEF), second row.
+            if self.cef_available && !web_channels.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Web:");
+                    for w in &web_channels {
+                        let selected = self
+                            .current_web
+                            .as_ref()
+                            .map(|c| c.id.as_str())
+                            == Some(w.id.as_str());
+                        if ui.selectable_label(selected, &w.name).clicked() {
+                            let w = w.clone();
+                            self.start_web_channel(&w);
+                        }
+                    }
+                    if let Some(web) = &self.web {
+                        if web.is_loading() {
+                            ui.label("読み込み中…");
+                        }
+                        let st = web.status();
+                        if !st.is_empty() {
+                            ui.colored_label(egui::Color32::RED, st);
+                        }
+                    }
+                });
+            }
         });
 
         egui::Panel::bottom("status").show(ui, |ui| {
@@ -620,7 +915,9 @@ impl eframe::App for ViewerApp {
         });
 
         // Video in the remaining space.
-        if let Some(tex) = &self.texture {
+        if self.current_web.is_some() {
+            self.show_web_video(ui);
+        } else if let Some(tex) = &self.texture {
             let avail = ui.available_size();
             let mut size = avail;
             if avail.x / 16.0 < avail.y / 9.0 {
@@ -640,5 +937,75 @@ impl eframe::App for ViewerApp {
         if self.playing {
             ui.ctx().request_repaint_after(self.next_repaint);
         }
+    }
+}
+
+/// egui key -> Windows virtual-key code for CEF key events.
+fn key_vk(key: egui::Key) -> Option<i32> {
+    use egui::Key;
+    Some(match key {
+        Key::Enter => 0x0D,
+        Key::Tab => 0x09,
+        Key::Space => 0x20,
+        Key::Backspace => 0x08,
+        Key::Escape => 0x1B,
+        Key::Delete => 0x2E,
+        Key::ArrowLeft => 0x25,
+        Key::ArrowUp => 0x26,
+        Key::ArrowRight => 0x27,
+        Key::ArrowDown => 0x28,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::F5 => 0x74,
+        Key::A => 0x41,
+        Key::B => 0x42,
+        Key::C => 0x43,
+        Key::D => 0x44,
+        Key::E => 0x45,
+        Key::F => 0x46,
+        Key::G => 0x47,
+        Key::H => 0x48,
+        Key::I => 0x49,
+        Key::J => 0x4A,
+        Key::K => 0x4B,
+        Key::L => 0x4C,
+        Key::M => 0x4D,
+        Key::N => 0x4E,
+        Key::O => 0x4F,
+        Key::P => 0x50,
+        Key::Q => 0x51,
+        Key::R => 0x52,
+        Key::S => 0x53,
+        Key::T => 0x54,
+        Key::U => 0x55,
+        Key::V => 0x56,
+        Key::W => 0x57,
+        Key::X => 0x58,
+        Key::Y => 0x59,
+        Key::Z => 0x5A,
+        Key::Num0 => 0x30,
+        Key::Num1 => 0x31,
+        Key::Num2 => 0x32,
+        Key::Num3 => 0x33,
+        Key::Num4 => 0x34,
+        Key::Num5 => 0x35,
+        Key::Num6 => 0x36,
+        Key::Num7 => 0x37,
+        Key::Num8 => 0x38,
+        Key::Num9 => 0x39,
+        _ => return None,
+    })
+}
+
+/// Typed character -> Windows virtual-key code (for CEF CHAR events).
+fn char_vk(ch: char) -> i32 {
+    match ch {
+        'a'..='z' => ch as i32 - 'a' as i32 + 0x41,
+        'A'..='Z' => ch as i32,
+        '0'..='9' => ch as i32,
+        ' ' => 0x20,
+        _ => 0,
     }
 }

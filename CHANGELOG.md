@@ -1,6 +1,89 @@
-# CHANGELOG — isdbt-viewer 開発の経緯
+# CHANGELOG — tv-viewer 開発の経緯
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
+
+## isdbt-viewer をフォークして tv-viewer に (2026-12-15)
+
+### 経緯
+- isdbt-viewer をフォークし、CEF (Chromium Embedded Framework) を組み込んで
+  インターネットTV・ライブ配信にも対応する tv-viewer を作った。
+  同一アカウント内へのフォークは GitHub API で作れなかったため (フォーク API
+  が元のリポジトリを返すだけだった)、新規リポジトリ
+  `zeroshiki-muse/tv-viewer` を作り、isdbt-viewer の履歴 (aabc2fd まで)
+  をそのまま push した。公開リポジトリ。
+- パッケージ名・バイナリ名を `tv-viewer` に変更 (バージョン 0.2.0)。
+  1seg 機能はそのまま残した。
+
+### 変更
+- CEF を `cef-rs` (`cef` クレート 158) で組み込み、オフスクリーン描画
+  (windowless/OSR) で Web ページを egui のタイル内に表示する。
+  CEF が描いた BGRA バッファをテクスチャに上げ、マウス/キーボード入力を
+  CEF へ転送する。CEF のメッセージループは egui の logic() から
+  `do_message_loop_work()` で回す (external message pump)。
+- 音声は CefAudioHandler で PCM (ステレオ 48kHz を要求) を受け取り、
+  1seg と同じ cpal 出力へ流す (必要に応じて線形補間でリサンプリング)。
+  映像と音声の同期は Chromium 内で行われる (1seg の PTS スケジューラは使わない)。
+- Web チャンネル 8つを `channels.toml` の `[[web]]` に追加:
+  Rチャンネル、TVer、ABEMA、YouTube Live、NHK ONE、TBS FREE、
+  ニコニコ生放送、Twitch。画面上部の「Web:」行から選ぶ。
+- Widevine DRM: Chrome の Widevine CDM (4.10.3112.0) を
+  `widevine-cdm-path` / `widevine-cdm-version` で CEF に渡す
+  (スイッチ自体は CEF 158 では無視されることが判明。詳細は下記
+  「検証」の DRM 項を参照)。
+  `scripts/bundle_cef.sh` でバイナリの隣に束ねる (CDM はローカルから
+  読み込むだけで、リポジトリには含めないし再配布もしない)。
+- CEF ランタイムは `~/.local/share/cef` (または `CEF_PATH`) から使う。
+  バイナリは `-rpath $ORIGIN` でリンクし、`scripts/bundle_cef.sh` で
+  CEF ファイルをバイナリの隣に置けば `LD_LIBRARY_PATH` なしで動く。
+  プロファイル (Cookie 等) は `~/.cache/tv-viewer/cef` に保存される。
+- 1seg に切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
+
+### 検証 (2026-12-15)
+- 1seg の回帰: 録画 ch27 TS のヘッドレス復号は 424 フレーム
+  (従来通り、音声 663 フレーム、NHK携帯G・東京)。ライブ ch27 は
+  Xvfb GUI で 15fps・ロック表示・映像あり。Web ↔ 1seg の切替は
+  両方向とも動作。
+- YouTube Live: 視聴ページ (Big Buck Bunny 4K) が映像+音声で再生。
+  `web audio started: 48000Hz 2ch` をログで確認。タイル上の
+  クリックで一時停止できることを確認 (入力転送の動作確認)。
+  `/feed/live` は空のフィード (curl でも同じ。サーバ側の挙動)。
+- Rチャンネル: トップページ表示可、`<video>` あり。視聴するクリックで
+  全画面広告が出て、再生開始は実機での確認が必要。
+- TVer: ページ表示可、トップの動画は再生 (paused=false)。
+  番組の DRM 再生は未確認 (下記の DRM 項により再生不可と判断)。
+- ABEMA: ページ表示可。初回アンケート (4ステップ) がプレイヤーを
+  塞ぐ。DRM 再生は未確認 (同上)。
+- NHK ONE: ページ表示可、初回同意フロー完了。ライブプレイヤーは
+  「このブラウザでは再生できません」。EME 検査で
+  `requestMediaKeySystemAccess('com.widevine.alpha')` が
+  NotSupportedError で拒否される (L1 設定でも同じ)。
+- TBS FREE: ページ表示可 (見逃し配信カタログ、動画なし)。
+- ニコニコ生放送: ページ表示可 (ピックアップ番組一覧、動画なし)。
+- Twitch: ページ表示可 (ライブ一覧)。注目配信のプレイヤーは
+  エラー #4000 (H.264 なし、下記)。
+- DRM (Widevine) は使えない。`widevine-cdm-path` にディレクトリでも
+  ファイルでも EME は拒否される。実 Chrome 159 では同じ CDM ファイル
+  (4.10.3112.0) で EME が解決することを確認済み。CEF 158 は同スイッチ
+  を処理しない (文字列が libcef.so に無い)。cef-rs に CDM 登録 API は
+  無い。プロファイル下 (`~/.cache/tv-viewer/cef/WidevineCdm/`) に
+  コンポーネントを手で置いても、起動時に削除される (新規プロファイル
+  でも同じ)。TVer / ABEMA / NHK ONE の DRM 保護ストリームは再生不可。
+- コーデック: この CEF ビルドに H.264/AAC は無い
+  (`canPlayType` H.264 は空、MSE H.264 は false。VP9/VP8/AV1 は
+  probably)。Twitch の #4000 はこれが原因。
+  H.264 付き CEF のビルドは未実施 (残課題)。
+- 既知のバグと修正: (1) 二重ナビゲーションで ERR_ABORTED が出る問題は、
+  ブラウザを `about:blank` で作ってから `load_url` する形に修正。
+  (2) ヘッドレス/Xvfb でページが全く読み込まれない問題の原因は
+  cookie 暗号化鍵の取得が D-Bus 経由の secret service でハングする
+  ことだった。`--password-store=basic` を追加して解決
+  (Chrome 単体でも同じ現象を確認)。
+  (3) 広告 iframe の読込エラーが状態行に残る問題は、メイン
+  フレーム以外のエラーを無視し、ナビゲーション開始・完了時に
+  状態を消す形に修正。
+- 実機での確認が残る: 各サービスの実際の視聴、DRM 番組の挙動、
+  音声の聞こえ方、Rチャンネルの広告越しの再生開始、ABEMA の
+  アンケート完了後の再生、TVer の番組再生。
 
 ## 主音声/副音声の切り替え (2026-12-15)
 

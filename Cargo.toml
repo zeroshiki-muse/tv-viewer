@@ -4,9 +4,11 @@
 # Meta's personal AI agent, and dedicated to the public domain under
 # CC0 1.0 Universal. scripts/rx1seg_live.py is derived from gr-isdbt
 # (GPL-3.0-or-later); see NOTICE.md for the per-file list.
+# The `cef` crate (CEF bindings) and the CEF runtime are third-party
+# (Apache-2.0/MIT and BSD, respectively); see NOTICE.md.
 [package]
-name = "isdbt-viewer"
-version = "0.1.0"
+name = "tv-viewer"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"
 
@@ -15,6 +17,7 @@ ffmpeg-next = "8"
 arib = "0.3"
 eframe = "0.38"
 cpal = "0.18"
+cef = "158"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 anyhow = "1"

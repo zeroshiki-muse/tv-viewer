@@ -1,12 +1,18 @@
-# isdbt-viewer — 1seg リアルタイム視聴アプリ (Rust)
+# tv-viewer — 1seg + インターネットTV 視聴アプリ (Rust)
 
 RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイムで表示するアプリ。
 受信部と再生部は分離されており、再生部は MPEG-TS を入力として受け取るだけ
 なので、1seg でも (将来の) フルセグでも同じものが使える。
+さらに、Chromium Embedded Framework (CEF) を組み込んだ Web ビューで、
+インターネットTV・ライブ配信 (Rチャンネル、TVer、ABEMA、YouTube Live、
+NHK ONE、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で見られる。
 
 ## 動作環境
 
 - Ubuntu 26.04 (検証環境): RTL-SDR ドングル、FFmpeg 8.0.1、gr-isdbt-jp 1.1 以降が必要
+- Web チャンネルには CEF ランタイムが必要 (`~/.local/share/cef` に置くか、
+  `CEF_PATH` で指定する。`scripts/bundle_cef.sh` で実行ファイルの隣に束ねることもできる)
+- Rust 1.100.1 (`~/.cargo/bin/cargo`)
 - 受信には gr-isdbt-jp の C++ スタンドアロン `rx1seg` を使う (Python は不要)。
   `rx1seg` は次の順に探す:
   1. 環境変数 `ISDBT_RX1SEG` (存在するパスのみ有効)
@@ -14,14 +20,14 @@ RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイム�
   3. 実行ファイルからの相対パス: リポジトリの隣に置いた
      `<repo>/../gr-isdbt-jp/build/apps/rx1seg`、またはリポジトリ内の
      `<repo>/gr-isdbt-jp/build/apps/rx1seg` (実行ファイルは
-     `<repo>/target/{release,debug}/isdbt-viewer` にあるものとする)
+     `<repo>/target/{release,debug}/tv-viewer` にあるものとする)
   4. カレントディレクトリからの相対パス: `gr-isdbt-jp/build/apps/rx1seg`、
      `../gr-isdbt-jp/build/apps/rx1seg`
   想定する配置は、gr-isdbt-jp の .deb をインストールする形。ビルドツリーから
   使う場合は、2つのリポジトリを並べて置く形:
   ```
   <parent>/
-    isdbt-viewer/   (このリポジトリ)
+    tv-viewer/      (このリポジトリ)
     gr-isdbt-jp/    (ビルド済み。build/apps/rx1seg があること)
   ```
   どれも見つからない場合はエラーを出して終了する。旧 Python フローグラフ用の
@@ -31,27 +37,35 @@ RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイム�
 ## ビルド
 
 ```sh
-cd ~/isdbt-viewer
+cd ~/tv-viewer
 cargo build --release
+```
+
+CEF は初回ビルド時に自動でダウンロードされる (`~/.local/share/cef` に置くと
+次回以降のビルドが速くなる。`cef-rs` リポジトリの `export-cef-dir` で作れる)。
+実行時に CEF ランタイムが必要なため、バイナリの隣に束ねる:
+
+```sh
+./scripts/bundle_cef.sh   # libcef.so や .pak、Widevine CDM (あれば) を target/release/ にコピー
 ```
 
 ## 起動方法
 
 ```sh
 # ライブ視聴 (ch27 NHK G で自動起動)
-./target/release/isdbt-viewer
+./target/release/tv-viewer
 
 # 録画TSファイルの再生
-./target/release/isdbt-viewer --file <録画TSファイル>
+./target/release/tv-viewer --file <録画TSファイル>
 
 # ヘッドレス復号テスト (GUIなしで復号し、1枚PNGを保存)
-./target/release/isdbt-viewer --play-file <ts> --png-out /tmp/frame.png
+./target/release/tv-viewer --play-file <ts> --png-out /tmp/frame.png
 
 # ヘッドレス受信テスト (GUIなしで約20秒受信し、パケット数・sync率を表示)
-./target/release/isdbt-viewer --live-test ch27 20
+./target/release/tv-viewer --live-test ch27 20
 
 # ヘッドレス受信+復号テスト (最初のフレームが出てから20秒ぶん復号し、PNGを保存)
-./target/release/isdbt-viewer --live-decode ch27 20
+./target/release/tv-viewer --live-decode ch27 20
 ```
 
 デスクトップで使う場合: ターミナルから上記のコマンドで起動する。
@@ -66,7 +80,7 @@ Haswell iGPU の VA-API で H.264 復号できる (ドライバ Intel i965 2.4.1
 有効化は2通り (CLI が優先):
 
 ```sh
-./target/release/isdbt-viewer --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
+./target/release/tv-viewer --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
 # または channels.toml に hwaccel = "vaapi" と書く (永続化)
 ```
 
@@ -101,6 +115,46 @@ GI 1/8 を受信側で適用する。
 次の音声チャンクから反映される。選択は `channels.toml` の `audio_mode`
 ("stereo" 既定 / "main" / "sub") に保存され、次回起動時にも使われる。
 
+## Webチャンネル (インターネットTV・ライブ配信)
+
+画面上部の「Web:」行から選ぶ。CEF (Chromium) のオフスクリーン描画で
+Web ページをタイル内に表示し、マウス/キーボード操作もページに渡す
+(再生ボタンのクリック、スクロール、検索ボックスへの文字入力など)。
+音声は CEF から PCM を受け取り、1seg と同じ cpal 出力から出す。
+映像と音声の同期は Chromium 内で行われる。
+
+`channels.toml` の `[[web]]` に一覧がある (8サービス):
+
+| チャンネル | URL | ログイン | DRM (Widevine) | 確認結果 (2026-12-15, Xvfb) |
+| --- | --- | --- | --- | --- |
+| Rチャンネル | https://channel.rakuten.co.jp/ | 不要 | なし | ページ表示可。再生は広告オーバーレイのため未確認 |
+| TVer | https://tver.jp/ | 不要 | あり | ページ表示可、トップの動画は再生。番組の DRM 再生は不可 (下記) |
+| ABEMA | https://abema.tv/ | 不要 | あり | ページ表示可、初回アンケートあり。DRM 再生は不可 (下記) |
+| YouTube Live | https://www.youtube.com/feed/live | 不要 | なし | 再生可 (映像+音声)。`/feed/live` は空の応答 (サーバ側) |
+| NHK ONE | https://www.web.nhk/tv/g1 | 不要 | あり | ページ表示可。DRM のため再生不可 (下記) |
+| TBS FREE | https://cu.tbs.co.jp/ | 不要 | なし (VOD) | ページ表示可 (見逃し配信カタログ) |
+| ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | ページ表示可 |
+| Twitch | https://www.twitch.tv/ | 不要 | なし | ページ表示可。動画はエラー #4000 (H.264 なし、下記) |
+
+- **DRM (Widevine) はこのビルドでは使えない** (2026-12-15 に確認)。
+  CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
+  libcef.so に無い)、cef-rs に CDM 登録 API も無い。プロファイル下に
+  CDM コンポーネントを手で置いても、起動時にコンポーネントアップデータ
+  が削除する。実 Chrome では同じ CDM ファイルで EME が解決することを
+  確認済みなので、問題は CEF 側の登録経路の欠如。TVer / ABEMA /
+  NHK ONE の DRM 保護ストリームは再生できない (NHK ONE は
+  「このブラウザでは再生できません」と表示される)。
+- **この CEF ビルドには H.264/AAC が無い** (プロプライエタリコーデック
+  なし。`canPlayType` で H.264 は空、MSE H.264 は false。VP9/VP8/AV1 は
+  可)。YouTube は VP9/AV1 で再生できるが、H.264 限定の配信
+  (Twitch など) は再生できない (Twitch はエラー #4000)。
+  H.264 付き CEF を自分でビルドすれば直る見込みだが未実施。
+- **TBS FREE は見逃し配信 (VOD) が中心**で、常時ライブ配信ではない。
+  TBS のライブは TVer のリアルタイム配信で見る。
+- ログインが必要な機能 (コメント投稿など) は、埋め込みブラウザの中で
+  そのままログインする。Cookie は `~/.cache/tv-viewer/cef` に保存される。
+- 1seg に切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
+
 ## 構成
 
 - `src/receiver.rs` — `Receiver` トレイト。`Rx1segReceiver` は
@@ -111,7 +165,10 @@ GI 1/8 を受信側で適用する。
 - `src/player.rs` — ffmpeg-next で TS を分離・復号。映像 H.264 → RGB24、
   音声 AAC → f32 ステレオ 48kHz。arib クレートで SDT からサービス名を取得し、
   TS バイトを tee して arib パーサにも流す。
-- `src/app.rs` — eframe UI: チャンネル一覧、映像、番組情報、ロック状態、再生/停止、音声モード。
+- `src/app.rs` — eframe UI: チャンネル一覧、映像、番組情報、ロック状態、再生/停止、音声モード、Web チャンネル。
+- `src/web.rs` — CEF (Chromium Embedded Framework) の Web ブラウザ。
+  オフスクリーン描画で BGRA フレームを受け取り、音声は PCM で cpal へ。
+  入力転送 (マウス/キーボード)、Widevine CDM の読み込みもここで行う。
 - `src/audio.rs` — cpal 音声出力 (失敗時は映像のみで続行)。音声モード
   (主音声/副音声/ステレオ) のチャンネル振り分けもここで行う。
 - `scripts/rx1seg_live.py` — 旧ライブ用フローグラフ (Python)。現在は既定の
@@ -178,6 +235,9 @@ GI 1/8 を受信側で適用する。
   実行時の受信には gr-isdbt-jp の `rx1seg` (同じく GPL-3.0-or-later、
   別プロセスとして起動) を使う。詳細は `NOTICE.md` を参照。
 - 依存クレート (`Cargo.toml` 参照) は各クレート独自のライセンスに従う。
+  `cef` クレートは Apache-2.0/MIT、CEF ランタイム自体は BSD ライセンス。
+  Chrome の Widevine CDM はプロプライエタリで、ローカルの Chrome
+  インストールから読み込むだけ (再配布しない)。
 
 詳細は `NOTICE.md` を参照。配布時の注意点 (GPL が付くのは
 `scripts/rx1seg_live.py` のみで、Rust コードは CC0 のままである
