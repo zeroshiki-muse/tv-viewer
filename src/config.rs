@@ -40,21 +40,24 @@ pub struct WebChannel {
     /// None (default) = no spoofing, CEF sends its own UA.
     #[serde(default)]
     pub user_agent: Option<String>,
-    /// Backend: "cef" (default, embedded CEF web view in the egui tile)
-    /// or "selenium-chrome" (real Google Chrome via Selenium /
+    /// Backend: "cef" (default, embedded CEF web view in the egui tile),
+    /// "selenium-chrome" (real Google Chrome via Selenium /
     /// chromedriver, in a separate window; used for DRM services that
-    /// need Widevine, which CEF cannot provide).
+    /// need Widevine, which CEF cannot provide), or "servo" (prebuilt
+    /// servoshell in a separate window; H.264 via GStreamer, used for
+    /// Twitch, which CEF cannot play).
     #[serde(default)]
     pub backend: Option<String>,
 }
 
 impl WebChannel {
-    /// Backend for this channel: "cef" (default) or "selenium-chrome".
-    /// Unknown values warn and fall back to "cef".
+    /// Backend for this channel: "cef" (default), "selenium-chrome",
+    /// or "servo". Unknown values warn and fall back to "cef".
     pub fn backend(&self) -> &str {
         match self.backend.as_deref() {
             None | Some("cef") => "cef",
             Some("selenium-chrome") => "selenium-chrome",
+            Some("servo") => "servo",
             Some(other) => {
                 log::warn!("unknown backend {other:?} for web channel {}, using cef", self.id);
                 "cef"

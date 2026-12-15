@@ -2,6 +2,59 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## Servo バックエンドの追加 (2026-12-15)
+
+### 調査
+- Servo 0.9.0 (nightly、プリビルド servoshell) を調査。`servo`
+  クレートの埋め込みは、SpiderMonkey を含む Servo 全体を tv-viewer
+  のビルドに含めることになり、このクラスのマシンでは現実的でない
+  ため、プリビルド servoshell を子プロセスで起動する形にした
+  (selenium-chrome と同じ形)。
+- GStreamer 1.28.2 で avdec_h264 / openh264dec / avdec_aac を確認。
+  servoshell の必要ライブラリ libgstwebrtc-1.0.so.0 もある。
+- servoshell の UA は `Mozilla/5.0 (X11; Linux x86_64; rv:153.0)
+  Servo/0.9.0 Firefox/153.0`。
+
+### 変更
+- `src/servo.rs` を追加。servoshell の探索順は
+  `TV_VIEWER_SERVOSHELL` → `~/.local/bin/servoshell` →
+  `~/.local/share/servo/servo/servoshell` → PATH。
+  `scripts/fetch_servoshell.sh` で nightly を `~/.local/share/servo`
+  に入れられる。
+- `channels.toml` の `backend` に `servo` を追加。Twitch を
+  `servo` に切り替えた。
+- `src/app.rs` / `src/main.rs` / `src/config.rs` を変更。Servo も
+  別ウィンドウバックエンドとして扱い (プレースホルダタイル、
+  ステータス行の表示、終了時の後始末)、Chrome との相互切替で
+  もう一方を閉じる。
+
+### 検証 (2026-12-15)
+- WebDriver 経由で servoshell を直接テスト: 直接の H.264 MP4 は
+  再生可 (readyState 4、currentTime が進む)。Twitch のフロント
+  ページとチャンネルページが再生可 (ネイティブ HLS の .m3u8、
+  currentTime が進む。スクリーンショットで映像を確認)。CEF の
+  #4000 は出ない。
+- `typeof MediaSource` と `navigator.requestMediaKeySystemAccess`
+  は undefined (`--enable-experimental-web-platform-features` 付き
+  でも同じ)。YouTube Live は再生不可 (MSE/DASH)。DRM サービスは
+  Servo では不可のため selenium-chrome のまま。
+- GUI テスト (Xvfb 下、`tv-viewer --web twitch`): servoshell ウィンドウ
+  で Twitch の映像が動いていることを目視で確認 (4 秒間隔の 2 枚の
+  スクリーンショットで、映像領域の 76.7% の画素が変化)。
+  TVer (Chrome) → Twitch (Servo 再起動) → ch27 (1seg) の切替で、
+  他方のバックエンドが閉じることを確認 (pgrep)。終了時に残存
+  プロセス (tv-viewer / servoshell / chrome / chromedriver / rx1seg)
+  が無いことを確認。
+
+### 既知の制限
+- チャンネル切替では servoshell を再起動する (URL 変更の IPC が
+  無いため)。WebDriver 経由で使い回す形は将来作業。
+- servoshell の終了は SIGKILL (きれいな終了の IPC が無いため)。
+  ログイン状態が残らない可能性がある。
+- `user_agent` はリテラル文字列と `iphone-safari` のみ有効。
+  エンジン由来のプリセット (`windows-chrome` / `android-chrome`)
+  は servoshell 自身の UA が分からないため無視される。
+
 ## .desktop ファイルと make install の追加 (2026-12-15)
 
 ### 変更

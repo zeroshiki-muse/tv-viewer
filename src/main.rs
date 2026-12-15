@@ -25,6 +25,7 @@ mod chrome;
 mod config;
 mod player;
 mod receiver;
+mod servo;
 mod vaapi;
 mod web;
 
@@ -213,6 +214,10 @@ fn main() -> Result<()> {
     // ARM and other architectures (CEF is the fallback there).
     let chrome_available = chrome::available();
     log::info!("selenium-chrome backend available: {chrome_available}");
+    // Servo (servoshell backend, Twitch): available when a servoshell
+    // binary is installed (see servo::servoshell_binary).
+    let servo_available = servo::available();
+    log::info!("servo backend available: {servo_available}");
     // CEF (web channels): initialize before the event loop; if it fails,
     // 1seg still works and the Web row is hidden.
     let cef_available = match web::init() {
@@ -234,6 +239,7 @@ fn main() -> Result<()> {
                 audio_delay_ms,
                 cef_available,
                 chrome_available,
+                servo_available,
                 web_arg,
             ))
                 as Box<dyn eframe::App>)

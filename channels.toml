@@ -57,11 +57,14 @@ id = "ch27"
 name = "NHK G"
 freq_mhz = 557.142857
 
-# Internet TV / live streaming. Two backends (see README):
-# "cef" (default, embedded CEF web view in the egui tile) and
+# Internet TV / live streaming. Three backends (see README):
+# "cef" (default, embedded CEF web view in the egui tile),
 # "selenium-chrome" (real Google Chrome via Selenium/chromedriver in a
 # separate window; used for the DRM services below, which need
-# Widevine — CEF cannot provide it). Login is not needed to watch any
+# Widevine — CEF cannot provide it), and "servo" (prebuilt servoshell
+# in a separate window; H.264 via GStreamer, used for Twitch, which
+# CEF cannot play — Servo has no MSE/EME, so YouTube Live and DRM
+# services do not play there). Login is not needed to watch any
 # of these (some features need a login inside the browser).
 # TVer / ABEMA / NHK ONE use Widevine DRM. TBS FREE is catch-up/VOD,
 # not a 24h live stream — TBS live is on TVer's real-time streaming
@@ -124,3 +127,4 @@ url = "https://live.nicovideo.jp/"
 id = "twitch"
 name = "Twitch"
 url = "https://www.twitch.tv/"
+backend = "servo"

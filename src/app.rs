@@ -24,6 +24,7 @@ use eframe::egui;
 
 use crate::audio::{AudioMode, AudioOutput};
 use crate::chrome::{self, ChromeBackend};
+use crate::servo::{self, ServoBackend};
 use crate::config::{Channel, Config, WebChannel};
 use crate::player::{AudioChunk, HwAccel, Player, PlayerEvent, ServiceInfo, StreamInfo, VideoFrame};
 use crate::receiver::{FileReceiver, Rx1segReceiver, Receiver};
@@ -70,12 +71,19 @@ pub struct ViewerApp {
     cef_available: bool,
     /// Real Google Chrome available (google-chrome + chromedriver).
     chrome_available: bool,
+    /// Prebuilt servoshell available (Servo backend).
+    servo_available: bool,
     /// Web browser (CEF), created lazily on the first web channel.
     web: Option<WebBrowser>,
     /// Selenium/Chrome backend (DRM services), created lazily on the
     /// first selenium-chrome channel. Kept alive across DRM->DRM
     /// switches; closed when leaving a DRM channel or on exit.
     chrome: Option<ChromeBackend>,
+    /// Servo backend (Twitch: H.264 via GStreamer), created lazily on
+    /// the first servo channel. One servoshell child process; restarted
+    /// on channel switch (servoshell has no navigation IPC). Closed
+    /// when leaving a Servo channel or on exit.
+    servo: Option<ServoBackend>,
     /// Current web channel (mutually exclusive with 1seg `current`).
     current_web: Option<WebChannel>,
     web_texture: Option<egui::TextureHandle>,
@@ -110,6 +118,7 @@ impl ViewerApp {
         audio_delay_ms: i64,
         cef_available: bool,
         chrome_available: bool,
+        servo_available: bool,
         startup_web: Option<String>,
     ) -> Self {
         // Bounded video channel: when the scheduler is full the GUI stops
@@ -165,8 +174,10 @@ impl ViewerApp {
             video_size: (0, 0),
             cef_available,
             chrome_available,
+            servo_available,
             web: None,
             chrome: None,
+            servo: None,
             current_web: None,
             web_texture: None,
             web_size: (0, 0),
@@ -238,6 +249,12 @@ impl ViewerApp {
                 self.stop_playback_inner(false);
                 self.start_chrome_channel(channel);
             }
+            "servo" => {
+                // Like selenium-chrome: a separate window, kept alive
+                // across servo->servo switches; stop everything else.
+                self.stop_playback_inner(false);
+                self.start_servo_channel(channel);
+            }
             _ => {
                 self.stop_playback();
                 self.start_cef_channel(channel);
@@ -293,6 +310,8 @@ impl ViewerApp {
                     .to_string();
             return;
         }
+        // Close the Servo window when leaving a Servo channel.
+        self.close_servo();
         if self.chrome.is_none() {
             match ChromeBackend::start() {
                 Ok(b) => self.chrome = Some(b),
@@ -320,11 +339,59 @@ impl ViewerApp {
         log::info!("chrome channel -> {} {}", channel.id, channel.url);
     }
 
+    /// Servo backend: prebuilt servoshell in a separate window
+    /// (Twitch: H.264 via GStreamer). The egui tile shows a
+    /// placeholder; the video and audio come from the Servo window.
+    fn start_servo_channel(&mut self, channel: &WebChannel) {
+        if !self.servo_available {
+            self.status = "Servo が利用できません (servoshell が必要です)".to_string();
+            return;
+        }
+        // Close the Chrome window when leaving a DRM channel.
+        self.close_chrome();
+        // Per-site User-Agent spoofing: servoshell takes a full UA
+        // string (-u). Only literals and the iphone-safari constant
+        // apply; engine-derived presets warn and are ignored.
+        let ua = channel
+            .user_agent
+            .as_deref()
+            .and_then(servo::resolve_user_agent);
+        if let Some(servo) = &mut self.servo {
+            if let Err(e) = servo.navigate(&channel.url, ua.as_deref()) {
+                self.status = format!("Servoの切替に失敗: {e:#}");
+                log::error!("servo navigate failed: {e:#}");
+                return;
+            }
+        } else {
+            match ServoBackend::start(&channel.url, ua.as_deref()) {
+                Ok(b) => self.servo = Some(b),
+                Err(e) => {
+                    self.status = format!("Servoの起動に失敗: {e:#}");
+                    log::error!("servo backend start failed: {e:#}");
+                    return;
+                }
+            }
+        }
+        self.current_web = Some(channel.clone());
+        self.current = None;
+        self.playing = true; // drives the repaint loop (status polling)
+        self.status = format!("Servo: {} {} (別ウィンドウ)", channel.id, channel.name);
+        log::info!("servo channel -> {} {}", channel.id, channel.url);
+    }
+
     /// Close the Chrome backend (quit the session, stop chromedriver).
     /// Called when leaving a DRM channel, on stop, and on app exit.
     fn close_chrome(&mut self) {
         if let Some(mut c) = self.chrome.take() {
             c.close();
+        }
+    }
+
+    /// Close the Servo backend (kill servoshell).
+    /// Called when leaving a Servo channel, on stop, and on app exit.
+    fn close_servo(&mut self) {
+        if let Some(mut s) = self.servo.take() {
+            s.close();
         }
     }
 
@@ -386,10 +453,11 @@ impl ViewerApp {
         self.stop_playback_inner(true);
     }
 
-    /// Stop everything. `close_chrome = false` keeps the Chrome backend
-    /// alive (DRM->DRM channel switch); true closes it (leaving a DRM
-    /// channel, stop, exit).
-    fn stop_playback_inner(&mut self, close_chrome: bool) {
+    /// Stop everything. `close_external = false` keeps the
+    /// separate-window backends (Chrome / Servo) alive (a switch
+    /// between them, or between two channels on the same one); true
+    /// closes them (leaving for 1seg / CEF, stop, exit).
+    fn stop_playback_inner(&mut self, close_external: bool) {
         // Stop the receiver first: killing the flowgraph closes the FIFO,
         // which lets the decoder thread reach EOF and exit.
         if let Some(receiver) = self.receiver.take() {
@@ -410,10 +478,13 @@ impl ViewerApp {
         self.web_size = (0, 0);
         self.web_frame_serial = 0;
         self.web_mouse_down = [false; 3];
-        // Close the Chrome window when leaving a DRM channel (not on a
-        // DRM->DRM switch, where stop_playback_inner(false) keeps it).
-        if close_chrome {
+        // Close the separate-window backends when leaving them (not
+        // on a switch between them, where stop_playback_inner(false)
+        // keeps them; the start_*_channel for the new backend closes
+        // the other one).
+        if close_external {
             self.close_chrome();
+            self.close_servo();
         }
         // Silence now: the old channel's queued audio must not bleed into
         // the next channel (it would also offset the new audio clock).
@@ -470,20 +541,37 @@ impl ViewerApp {
             .unwrap_or(false)
     }
 
+    /// Is the current web channel on the Servo backend?
+    fn is_servo_channel(&self) -> bool {
+        self.current_web
+            .as_ref()
+            .map(|w| w.backend() == "servo")
+            .unwrap_or(false)
+    }
+
+    /// Is the current web channel on a separate-window backend
+    /// (selenium-chrome or Servo)? Those show a placeholder tile.
+    fn is_external_window_channel(&self) -> bool {
+        self.is_chrome_channel() || self.is_servo_channel()
+    }
+
     /// Web (CEF) video tile: draw the latest painted frame, resize the
     /// CEF view to the tile, and forward pointer/keyboard input.
-    /// Chrome (selenium-chrome backend): the video lives in the
-    /// separate Chrome window, so the tile shows a placeholder.
+    /// Separate-window backends (selenium-chrome, Servo): the video
+    /// lives in that window, so the tile shows a placeholder.
     fn show_web_video(&mut self, ui: &mut egui::Ui) {
-        if self.is_chrome_channel() {
+        if self.is_external_window_channel() {
+            let backend = if self.is_servo_channel() { "Servo" } else { "Chrome" };
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
-                    ui.heading("Chromeの別ウィンドウで再生中");
+                    ui.heading(format!("{backend}の別ウィンドウで再生中"));
                     if let Some(w) = &self.current_web {
                         ui.label(format!("{} — {}", w.id, w.name));
                     }
-                    ui.label("映像と音声は Chrome のウィンドウから出ます。");
-                    ui.label("操作（再生・音量・ログイン）は Chrome のウィンドウで行ってください。");
+                    ui.label(format!("映像と音声は {backend} のウィンドウから出ます。"));
+                    ui.label(format!(
+                        "操作（再生・音量・ログイン）は {backend} のウィンドウで行ってください。"
+                    ));
                 });
             });
             return;
@@ -787,12 +875,14 @@ impl ViewerApp {
     }
 }
 
-/// Close the Chrome backend when the app exits, so no Chrome /
-/// chromedriver is left behind. (CEF shutdown is done in main.rs after
-/// the event loop.) Best-effort: close() never panics.
+/// Close the Chrome and Servo backends when the app exits, so no
+/// Chrome / chromedriver / servoshell is left behind. (CEF shutdown
+/// is done in main.rs after the event loop.) Best-effort: close()
+/// never panics.
 impl Drop for ViewerApp {
     fn drop(&mut self) {
         self.close_chrome();
+        self.close_servo();
     }
 }
 
@@ -815,8 +905,8 @@ impl eframe::App for ViewerApp {
         }
         self.drain_events(ctx);
         // Upload a new web frame, if CEF painted one (CEF backend only;
-        // Chrome-backend channels show a placeholder, not a tile).
-        if self.current_web.is_some() && !self.is_chrome_channel() {
+        // separate-window backends show a placeholder, not a tile).
+        if self.current_web.is_some() && !self.is_external_window_channel() {
             if let Some(web) = &self.web {
                 if let Some((w, h, bgra, serial)) = web.latest_frame(self.web_frame_serial) {
                     self.web_frame_serial = serial;
@@ -854,6 +944,16 @@ impl eframe::App for ViewerApp {
                 let st = chrome.state();
                 if let Some(e) = st.last_error {
                     self.status = format!("Chrome: {e}");
+                }
+            }
+        }
+        // Servo backend: surface spawn failures in the status line
+        // (e.g. servoshell exiting right after start).
+        if self.is_servo_channel() {
+            if let Some(servo) = &mut self.servo {
+                let st = servo.state();
+                if let Some(e) = st.last_error {
+                    self.status = format!("Servo: {e}");
                 }
             }
         }
@@ -975,9 +1075,11 @@ impl eframe::App for ViewerApp {
                     }
                 }
             });
-            // Web channels, second row. Shown when either backend is
-            // available (embedded CEF, or real Chrome via Selenium).
-            if (self.cef_available || self.chrome_available) && !web_channels.is_empty() {
+            // Web channels, second row. Shown when any backend is
+            // available (embedded CEF, real Chrome via Selenium, Servo).
+            if (self.cef_available || self.chrome_available || self.servo_available)
+                && !web_channels.is_empty()
+            {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Web:");
                     for w in &web_channels {
@@ -996,6 +1098,12 @@ impl eframe::App for ViewerApp {
                             let st = chrome.state();
                             if st.running {
                                 ui.label("Chromeで再生中（別ウィンドウ）");
+                            }
+                        }
+                    } else if self.is_servo_channel() {
+                        if let Some(servo) = &mut self.servo {
+                            if servo.state().running {
+                                ui.label("Servoで再生中（別ウィンドウ）");
                             }
                         }
                     } else if let Some(web) = &self.web {

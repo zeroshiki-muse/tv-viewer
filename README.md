@@ -177,7 +177,7 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
 | NHK ONE | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。EME は解決するが、ログインなしでは動画なし。「ご利用にあたって」の確認 + ログインが必要 (利用者の作業)。CEF では再生不可 (下記) |
 | TBS FREE | https://cu.tbs.co.jp/ | 不要 | なし (VOD) | ページ表示可 (見逃し配信カタログ) |
 | ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | ページ表示可 |
-| Twitch | https://www.twitch.tv/ | 不要 | なし | ページ表示可。動画はエラー #4000 (H.264 なし、下記)。UA偽装でも変わらず |
+| Twitch | https://www.twitch.tv/ | 不要 | なし | servo バックエンドで再生可 (下記)。CEF ではエラー #4000 (H.264 なし) |
 
 - **サイトごとの User-Agent 偽装** (`channels.toml` の `[[web]]` の
   `user_agent`)。プリセットは `windows-chrome` (このエンジンの UA
@@ -216,6 +216,37 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   `navigator.userAgent` (JS 側) も変わる)。DRM チャンネルから離れると
   きやアプリ終了時には Chrome をきちんと閉じる (DRM チャンネル同士の
   切替では Chrome を使い回す)。
+- **Twitch は Servo (servoshell) で見る** (`channels.toml` の
+  `[[web]]` の `backend = "servo"`)。tv-viewer がプリビルドの
+  servoshell (Servo 0.9.0、nightly) を子プロセスで起動し、チャンネル
+  の URL を渡す。servoshell は別ウィンドウで開く (egui タイル内に
+  埋め込まない。タイルには「Servoの別ウィンドウで再生中」と表示される)。
+  映像と音声は Servo のウィンドウから出る。音声はシステムの音声出力
+  (PulseAudio 等) 経由で、1seg の cpal 経路は使わない。Twitch の
+  プレイヤーは `MediaSource` が無い環境ではネイティブ HLS に
+  フォールバックし、Servo の GStreamer バックエンドが .m3u8 を直接
+  再生する (フロントページとチャンネルページで確認。currentTime が
+  進む)。CEF の #4000 エラーは出ない。チャンネル切替では servoshell
+  を再起動する (URL 変更の IPC が無いため)。Servo チャンネルから
+  離れるときやアプリ終了時には servoshell を終了する。
+- **Servo には MSE / EME が無い**。`typeof MediaSource` と
+  `navigator.requestMediaKeySystemAccess` はどちらも undefined
+  (`--enable-experimental-web-platform-features` 付きでも同じ)。
+  そのため YouTube Live (MSE/DASH) と Widevine DRM サービス
+  (TVer / ABEMA / NHK ONE) は Servo では再生できない。YouTube Live は
+  CEF (VP9/AV1)、DRM は selenium-chrome (実 Chrome) のまま。
+  直接の H.264 MP4 ファイル (`<video src="....mp4">`) は再生できる。
+- **servoshell の入手方法**。プリビルドの nightly をダウンロードして
+  展開する (`scripts/fetch_servoshell.sh` が `~/.local/share/servo`
+  に入れる。手動でも可)。tv-viewer は `TV_VIEWER_SERVOSHELL` →
+  `~/.local/bin/servoshell` →
+  `~/.local/share/servo/servo/servoshell` → PATH の順で探す。
+  GStreamer のコーデックが必要
+  (gstreamer1.0-plugins-base/good/bad/ugly、gstreamer1.0-libav)。
+  `user_agent` は servoshell の `-u` に渡すが、リテラル文字列と
+  `iphone-safari` のみ有効。エンジン由来のプリセット
+  (`windows-chrome` / `android-chrome`) は servoshell 自身の UA が
+  分からないため無視される (警告を出す)。
 - **selenium-chrome バックエンドは x86_64 Linux でのみ動作する**。
   Google Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、
   ARM64 の公式ビルドはない (ARM では Chromium はあるが実 Chrome はない)。
@@ -255,6 +286,7 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   可)。YouTube は VP9/AV1 で再生できるが、H.264 限定の配信
   (Twitch など) は再生できない (Twitch はエラー #4000)。
   H.264 付き CEF を自分でビルドすれば直る見込みだが未実施。
+  Twitch は Servo バックエンドで見られるようになった (上記)。
 - **TBS FREE は見逃し配信 (VOD) が中心**で、常時ライブ配信ではない。
   TBS のライブは TVer のリアルタイム配信で見る。
 - ログインが必要な機能 (コメント投稿など) は、ブラウザの中でそのまま
