@@ -2,6 +2,71 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## DRM サービスを実 Chrome (Selenium) で再生 (2026-12-15)
+
+### 変更
+- `channels.toml` の `[[web]]` に `backend` を追加 (既定 `"cef"`。TVer /
+  ABEMA / NHK ONE は `"selenium-chrome"`)。
+- 新規 `src/chrome.rs`: thirtyfour 0.38.3 経由で chromedriver を子プロセス
+  で起動し、実 Google Chrome を駆動する。Chrome は別ウィンドウで開く
+  (egui タイル内には埋め込まない。タイルには「Chromeの別ウィンドウで
+  再生中」と表示される)。チャンネル切替で URL を遷移させ、DRM チャンネル
+  から離れるとき・アプリ終了時に Chrome を閉じる (DRM チャンネル同士の
+  切替では使い回す)。`user_agent` は ChromeOptions の `--user-agent` で
+  適用する (CEF のヘッダ上書きと違い、`navigator.userAgent` (JS 側) も
+  変わる)。音声は Chrome のウィンドウからシステムの音声出力
+  (PulseAudio 等) 経由で出る (1seg の cpal 経路は使わない)。
+- chromedriver の探索順: `TV_VIEWER_CHROMEDRIVER` →
+  `~/.local/bin/chromedriver` → PATH。Ubuntu 26.04 の
+  `/usr/bin/chromedriver` は Chromium snap を呼ぶシェルスクリプトで、
+  snap のサンドボックス内からは実 Chrome が見えずセッションを作れない
+  (`no chrome binary at /usr/bin/google-chrome`) ため、PATH 上にあっても
+  使わない。公式の Chrome for Testing の chromedriver (Chrome と同じ
+  メジャーバージョン。実績: Chrome 159.0.8154.58 に対し 159.0.8154.59)
+  を `~/.local/bin/chromedriver` に置く。
+- `EvalAsync` (execute_async) を追加。EME のような Promise ベースの確認
+  に使う (同期 execute では Promise が null になる)。
+- selenium-chrome バックエンドは x86_64 Linux でのみ動作する (Google
+  Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、ARM64
+  の公式ビルドはない。ARM では Chromium はあるが実 Chrome はない)。
+  ARM 機等では CEF バックエンドがフォールバックになる。ubuntu-sub は
+  x86_64 なので動作する。
+- 統合テスト `chrome_drm_services` (ignore 付き。
+  `xvfb-run -a cargo test --release -- --ignored chrome_drm` で実行)。
+  サイトごとの再生手順を内包: TVer は最初のエピソードリンクへ遷移、
+  ABEMA はエピソードページで無料視聴アンケート (年齢・性別) に回答、
+  NHK ONE は EME のみ確認。再生判定は最長 duration の動画が
+  paused=false で currentTime が進むこと。自動再生ポリシー (音声付き
+  play() はユーザー操作なしでは NotAllowedError) のため、テストでは
+  ミュートして play() し、再生確認後にミュート解除する (実利用では
+  Chrome ウィンドウでのクリックがユーザー操作になる)。
+- 実装中の修正 (後学のため): thirtyfour 0.38 の `execute()` は
+  `ScriptRet` を返す (`json()` で `Value` を取る)。同期 execute は
+  スクリプトを関数本体として実行するため、値を返すには明示的な
+  `return` が必要 (IIFE だけでは null になる)。
+
+### 検証
+- EME (`requestMediaKeySystemAccess('com.widevine.alpha')`) は 3 サービス
+  すべてで解決。
+- TVer: エピソード「南田南弁護士は天才肌 #9」(epli40zg68) の本編が再生
+  される。15 秒のプリロール広告の後、blob (MSE) の本編 1280x720、
+  duration 2702.8 秒、currentTime 2.16→5.17→8.18 と進む。
+- ABEMA: エピソード「MISS KING #1」(90-2038_s1_p11)。無料視聴アンケート
+  (年齢 30・男性で回答) の後、本編 blob 1920x1080、duration 2607.9 秒、
+  currentTime 3.15→6.17→9.18 と進む。トップページのライブ配信も再生
+  される (blob、paused=false)。
+- NHK ONE: EME は解決するが、ログインなしでは `<video>` なし。
+  「ご利用にあたって」の確認 + ログインが必要。ログインは Kimura の作業。
+- Xvfb GUI スモークテスト: TVer で Chrome 別ウィンドウが開く (タイトル
+  「TVer - 無料で動画見放題 - Google Chrome」)。TVer→ABEMA は Chrome
+  を使い回す。ABEMA→YouTube Live (CEF) で Chrome + chromedriver が終了
+  し、CEF タイルに YouTube が表示される。YouTube Live→TVer で Chrome
+  が再び開く。TVer→ch27 (1seg) で Chrome が終了し、ライブ 1seg が
+  15.0fps・ロック表示で表示される。
+- 回帰: 録画 ch27 TS のヘッドレス復号は 424 フレーム (従来通り)。
+  ライブ ch27 は 15 秒で 1,315 パケット・484 フレーム・locked・
+  dropped=0。単体テスト 12 passed。DRM 統合テスト 1 passed (69 秒)。
+
 ## モバイル User-Agent プリセットとサイト運営者へのお願い (2026-12-15)
 
 ### 変更

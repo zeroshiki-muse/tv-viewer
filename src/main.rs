@@ -10,7 +10,8 @@
 // See NOTICE.md.
 
 //! tv-viewer: watch Japanese 1seg (ISDB-T) live via RTL-SDR + gr-isdbt-jp (rx1seg),
-//! plus internet TV / live streaming via an embedded Chromium (CEF) web view.
+//! plus internet TV / live streaming via an embedded Chromium (CEF) web view,
+//! or real Google Chrome via Selenium for DRM services (Widevine).
 //!
 //! Modes:
 //!   tv-viewer                          GUI (live, pick a channel)
@@ -20,6 +21,7 @@
 
 mod app;
 mod audio;
+mod chrome;
 mod config;
 mod player;
 mod receiver;
@@ -205,6 +207,12 @@ fn main() -> Result<()> {
             .with_title("tv-viewer"),
         ..Default::default()
     };
+    // Real Google Chrome (selenium-chrome backend, DRM services):
+    // available when google-chrome + chromedriver are installed.
+    // Official Chrome for Linux is x86_64 only, so this is false on
+    // ARM and other architectures (CEF is the fallback there).
+    let chrome_available = chrome::available();
+    log::info!("selenium-chrome backend available: {chrome_available}");
     // CEF (web channels): initialize before the event loop; if it fails,
     // 1seg still works and the Web row is hidden.
     let cef_available = match web::init() {
@@ -225,6 +233,7 @@ fn main() -> Result<()> {
                 hwaccel,
                 audio_delay_ms,
                 cef_available,
+                chrome_available,
                 web_arg,
             ))
                 as Box<dyn eframe::App>)
@@ -239,7 +248,8 @@ fn main() -> Result<()> {
 fn print_help() {
     eprintln!(
         "tv-viewer: watch Japanese 1seg live (RTL-SDR + gr-isdbt-jp (rx1seg))\n\
-         and internet TV / live streaming (embedded Chromium/CEF)\n\
+         and internet TV / live streaming (embedded Chromium/CEF,\n\
+         or real Google Chrome via Selenium for DRM services)\n\
          \n\
          Usage:\n\
          \x20 tv-viewer                       GUI, live (pick a channel)\n\

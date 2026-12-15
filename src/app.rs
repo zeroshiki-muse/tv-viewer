@@ -23,6 +23,7 @@ use crate::player::VideoScheduler;
 use eframe::egui;
 
 use crate::audio::{AudioMode, AudioOutput};
+use crate::chrome::{self, ChromeBackend};
 use crate::config::{Channel, Config, WebChannel};
 use crate::player::{AudioChunk, HwAccel, Player, PlayerEvent, ServiceInfo, StreamInfo, VideoFrame};
 use crate::receiver::{FileReceiver, Rx1segReceiver, Receiver};
@@ -67,8 +68,14 @@ pub struct ViewerApp {
     video_size: (u32, u32),
     /// CEF initialized (web channels available).
     cef_available: bool,
+    /// Real Google Chrome available (google-chrome + chromedriver).
+    chrome_available: bool,
     /// Web browser (CEF), created lazily on the first web channel.
     web: Option<WebBrowser>,
+    /// Selenium/Chrome backend (DRM services), created lazily on the
+    /// first selenium-chrome channel. Kept alive across DRM->DRM
+    /// switches; closed when leaving a DRM channel or on exit.
+    chrome: Option<ChromeBackend>,
     /// Current web channel (mutually exclusive with 1seg `current`).
     current_web: Option<WebChannel>,
     web_texture: Option<egui::TextureHandle>,
@@ -102,6 +109,7 @@ impl ViewerApp {
         hwaccel: HwAccel,
         audio_delay_ms: i64,
         cef_available: bool,
+        chrome_available: bool,
         startup_web: Option<String>,
     ) -> Self {
         // Bounded video channel: when the scheduler is full the GUI stops
@@ -156,7 +164,9 @@ impl ViewerApp {
             texture: None,
             video_size: (0, 0),
             cef_available,
+            chrome_available,
             web: None,
+            chrome: None,
             current_web: None,
             web_texture: None,
             web_size: (0, 0),
@@ -221,7 +231,22 @@ impl ViewerApp {
     }
 
     fn start_web_channel(&mut self, channel: &WebChannel) {
-        self.stop_playback();
+        match channel.backend() {
+            "selenium-chrome" => {
+                // Keep the Chrome backend alive across DRM->DRM
+                // switches; stop everything else (1seg, CEF media).
+                self.stop_playback_inner(false);
+                self.start_chrome_channel(channel);
+            }
+            _ => {
+                self.stop_playback();
+                self.start_cef_channel(channel);
+            }
+        }
+    }
+
+    /// CEF backend: embedded web view in the egui tile.
+    fn start_cef_channel(&mut self, channel: &WebChannel) {
         if !self.cef_available {
             self.status = "Web (CEF) が利用できません".to_string();
             return;
@@ -256,6 +281,51 @@ impl ViewerApp {
         self.playing = true; // drives the repaint loop (pump + frames)
         self.status = format!("Web: {} {}", channel.id, channel.name);
         log::info!("web channel -> {} {}", channel.id, channel.url);
+    }
+
+    /// Selenium/Chrome backend: real Google Chrome in a separate window
+    /// (DRM services). The egui tile shows a placeholder; the video and
+    /// audio come from the Chrome window.
+    fn start_chrome_channel(&mut self, channel: &WebChannel) {
+        if !self.chrome_available {
+            self.status =
+                "Chrome (Selenium) が利用できません (google-chrome と chromedriver が必要です)"
+                    .to_string();
+            return;
+        }
+        if self.chrome.is_none() {
+            match ChromeBackend::start() {
+                Ok(b) => self.chrome = Some(b),
+                Err(e) => {
+                    self.status = format!("Chromeの起動に失敗: {e:#}");
+                    log::error!("chrome backend start failed: {e:#}");
+                    return;
+                }
+            }
+        }
+        // Per-site User-Agent spoofing, resolved against real Chrome's
+        // own UA. ChromeOptions --user-agent changes the header AND
+        // navigator.userAgent (unlike the CEF header-only spoof).
+        let ua = channel.user_agent.as_deref().and_then(|spec| {
+            let def = chrome::default_user_agent().unwrap_or_default();
+            web::resolve_user_agent(spec, &def)
+        });
+        if let Some(chrome) = &self.chrome {
+            chrome.navigate(&channel.url, ua.as_deref());
+        }
+        self.current_web = Some(channel.clone());
+        self.current = None;
+        self.playing = true; // drives the repaint loop (status polling)
+        self.status = format!("Chrome: {} {} (別ウィンドウ)", channel.id, channel.name);
+        log::info!("chrome channel -> {} {}", channel.id, channel.url);
+    }
+
+    /// Close the Chrome backend (quit the session, stop chromedriver).
+    /// Called when leaving a DRM channel, on stop, and on app exit.
+    fn close_chrome(&mut self) {
+        if let Some(mut c) = self.chrome.take() {
+            c.close();
+        }
     }
 
     fn start_file(&mut self, path: &str) {
@@ -313,6 +383,13 @@ impl ViewerApp {
     }
 
     fn stop_playback(&mut self) {
+        self.stop_playback_inner(true);
+    }
+
+    /// Stop everything. `close_chrome = false` keeps the Chrome backend
+    /// alive (DRM->DRM channel switch); true closes it (leaving a DRM
+    /// channel, stop, exit).
+    fn stop_playback_inner(&mut self, close_chrome: bool) {
         // Stop the receiver first: killing the flowgraph closes the FIFO,
         // which lets the decoder thread reach EOF and exit.
         if let Some(receiver) = self.receiver.take() {
@@ -333,6 +410,11 @@ impl ViewerApp {
         self.web_size = (0, 0);
         self.web_frame_serial = 0;
         self.web_mouse_down = [false; 3];
+        // Close the Chrome window when leaving a DRM channel (not on a
+        // DRM->DRM switch, where stop_playback_inner(false) keeps it).
+        if close_chrome {
+            self.close_chrome();
+        }
         // Silence now: the old channel's queued audio must not bleed into
         // the next channel (it would also offset the new audio clock).
         if let Some(audio) = &self.audio {
@@ -380,9 +462,32 @@ impl ViewerApp {
         }
     }
 
+    /// Is the current web channel on the selenium-chrome backend?
+    fn is_chrome_channel(&self) -> bool {
+        self.current_web
+            .as_ref()
+            .map(|w| w.backend() == "selenium-chrome")
+            .unwrap_or(false)
+    }
+
     /// Web (CEF) video tile: draw the latest painted frame, resize the
     /// CEF view to the tile, and forward pointer/keyboard input.
+    /// Chrome (selenium-chrome backend): the video lives in the
+    /// separate Chrome window, so the tile shows a placeholder.
     fn show_web_video(&mut self, ui: &mut egui::Ui) {
+        if self.is_chrome_channel() {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.heading("Chromeの別ウィンドウで再生中");
+                    if let Some(w) = &self.current_web {
+                        ui.label(format!("{} — {}", w.id, w.name));
+                    }
+                    ui.label("映像と音声は Chrome のウィンドウから出ます。");
+                    ui.label("操作（再生・音量・ログイン）は Chrome のウィンドウで行ってください。");
+                });
+            });
+            return;
+        }
         let Some(tex) = self.web_texture.clone() else {
             ui.centered_and_justified(|ui| {
                 ui.label("Web読み込み中…");
@@ -682,6 +787,15 @@ impl ViewerApp {
     }
 }
 
+/// Close the Chrome backend when the app exits, so no Chrome /
+/// chromedriver is left behind. (CEF shutdown is done in main.rs after
+/// the event loop.) Best-effort: close() never panics.
+impl Drop for ViewerApp {
+    fn drop(&mut self) {
+        self.close_chrome();
+    }
+}
+
 impl eframe::App for ViewerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Diagnostic: track repaint cadence and playback progress.
@@ -700,8 +814,9 @@ impl eframe::App for ViewerApp {
             web::pump();
         }
         self.drain_events(ctx);
-        // Upload a new web frame, if CEF painted one.
-        if self.current_web.is_some() {
+        // Upload a new web frame, if CEF painted one (CEF backend only;
+        // Chrome-backend channels show a placeholder, not a tile).
+        if self.current_web.is_some() && !self.is_chrome_channel() {
             if let Some(web) = &self.web {
                 if let Some((w, h, bgra, serial)) = web.latest_frame(self.web_frame_serial) {
                     self.web_frame_serial = serial;
@@ -728,6 +843,17 @@ impl eframe::App for ViewerApp {
                         self.web_texture =
                             Some(ctx.load_texture("web", image, egui::TextureOptions::default()));
                     }
+                }
+            }
+        }
+        // Chrome backend: surface driver errors in the status line
+        // (navigation / session failures happen async on the driver
+        // thread, so the GUI polls them here).
+        if self.is_chrome_channel() {
+            if let Some(chrome) = &self.chrome {
+                let st = chrome.state();
+                if let Some(e) = st.last_error {
+                    self.status = format!("Chrome: {e}");
                 }
             }
         }
@@ -849,8 +975,9 @@ impl eframe::App for ViewerApp {
                     }
                 }
             });
-            // Web channels (CEF), second row.
-            if self.cef_available && !web_channels.is_empty() {
+            // Web channels, second row. Shown when either backend is
+            // available (embedded CEF, or real Chrome via Selenium).
+            if (self.cef_available || self.chrome_available) && !web_channels.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Web:");
                     for w in &web_channels {
@@ -864,7 +991,14 @@ impl eframe::App for ViewerApp {
                             self.start_web_channel(&w);
                         }
                     }
-                    if let Some(web) = &self.web {
+                    if self.is_chrome_channel() {
+                        if let Some(chrome) = &self.chrome {
+                            let st = chrome.state();
+                            if st.running {
+                                ui.label("Chromeで再生中（別ウィンドウ）");
+                            }
+                        }
+                    } else if let Some(web) = &self.web {
                         if web.is_loading() {
                             ui.label("読み込み中…");
                         }

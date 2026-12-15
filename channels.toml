@@ -57,11 +57,15 @@ id = "ch27"
 name = "NHK G"
 freq_mhz = 557.142857
 
-# Internet TV / live streaming (CEF web view). Login is not needed to
-# watch any of these (some features need a login inside the browser).
-# TVer / ABEMA / NHK ONE use Widevine DRM (needs Chrome's Widevine CDM;
-# see README). TBS FREE is catch-up/VOD, not a 24h live stream — TBS
-# live is on TVer's real-time streaming instead.
+# Internet TV / live streaming. Two backends (see README):
+# "cef" (default, embedded CEF web view in the egui tile) and
+# "selenium-chrome" (real Google Chrome via Selenium/chromedriver in a
+# separate window; used for the DRM services below, which need
+# Widevine — CEF cannot provide it). Login is not needed to watch any
+# of these (some features need a login inside the browser).
+# TVer / ABEMA / NHK ONE use Widevine DRM. TBS FREE is catch-up/VOD,
+# not a 24h live stream — TBS live is on TVer's real-time streaming
+# instead.
 # Per-site User-Agent spoofing (optional `user_agent` per [[web]]):
 # "windows-chrome" sends this engine's UA with the platform token
 # swapped to Windows 11 + Chrome (some sites reject Linux/Chrome UAs);
@@ -84,11 +88,15 @@ url = "https://channel.rakuten.co.jp/"
 id = "tver"
 name = "TVer"
 url = "https://tver.jp/"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
 
 [[web]]
 id = "abema"
 name = "ABEMA"
 url = "https://abema.tv/"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
 
 [[web]]
 id = "youtube"
@@ -99,6 +107,7 @@ url = "https://www.youtube.com/feed/live"
 id = "nhkone"
 name = "NHK ONE"
 url = "https://www.web.nhk/tv/g1"
+backend = "selenium-chrome"
 user_agent = "windows-chrome"
 
 [[web]]

@@ -25,7 +25,8 @@ pub struct Channel {
     pub freq_mhz: f64,
 }
 
-/// Internet TV / live streaming channel (CEF web view).
+/// Internet TV / live streaming channel (CEF web view, or real Chrome
+/// via Selenium for DRM services).
 #[derive(Debug, Clone, Deserialize)]
 pub struct WebChannel {
     pub id: String,
@@ -39,6 +40,27 @@ pub struct WebChannel {
     /// None (default) = no spoofing, CEF sends its own UA.
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// Backend: "cef" (default, embedded CEF web view in the egui tile)
+    /// or "selenium-chrome" (real Google Chrome via Selenium /
+    /// chromedriver, in a separate window; used for DRM services that
+    /// need Widevine, which CEF cannot provide).
+    #[serde(default)]
+    pub backend: Option<String>,
+}
+
+impl WebChannel {
+    /// Backend for this channel: "cef" (default) or "selenium-chrome".
+    /// Unknown values warn and fall back to "cef".
+    pub fn backend(&self) -> &str {
+        match self.backend.as_deref() {
+            None | Some("cef") => "cef",
+            Some("selenium-chrome") => "selenium-chrome",
+            Some(other) => {
+                log::warn!("unknown backend {other:?} for web channel {}, using cef", self.id);
+                "cef"
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -12,6 +12,13 @@ NHK ONE、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で見られ
 - Ubuntu 26.04 (検証環境): RTL-SDR ドングル、FFmpeg 8.0.1、gr-isdbt-jp 1.1 以降が必要
 - Web チャンネルには CEF ランタイムが必要 (`~/.local/share/cef` に置くか、
   `CEF_PATH` で指定する。`scripts/bundle_cef.sh` で実行ファイルの隣に束ねることもできる)
+- DRM サービス (TVer / ABEMA / NHK ONE) には Google Chrome と chromedriver
+  が必要 (selenium-chrome バックエンド。実 Chrome の Widevine CDM を使う)。
+  Google Chrome の Linux 版は公式には x86_64 のみ (32bit 版は廃止済み、
+  ARM64 の公式ビルドなし。ARM では Chromium はあるが実 Chrome はない)
+  ので、selenium-chrome バックエンドは x86_64 Linux でのみ動作する。
+  ARM 機等では使えず、CEF バックエンドがフォールバックになる。
+  ubuntu-sub は x86_64 なので動作する。
 - Rust 1.100.1 (`~/.cargo/bin/cargo`)
 - 受信には gr-isdbt-jp の C++ スタンドアロン `rx1seg` を使う (Python は不要)。
   `rx1seg` は次の順に探す:
@@ -128,10 +135,10 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
 | チャンネル | URL | ログイン | DRM (Widevine) | 確認結果 (2026-12-15, Xvfb) |
 | --- | --- | --- | --- | --- |
 | Rチャンネル | https://channel.rakuten.co.jp/ | 不要 | なし | ページ表示可。「視聴する」でプレイヤーは読み込み中のまま video 要素ができない (UA偽装あり/なしで同じ)。再生不可 |
-| TVer | https://tver.jp/ | 不要 | あり | ページ表示可。エピソードページで「互換性のあるソースが見つかりませんでした」。番組の DRM 再生は不可 (下記) |
-| ABEMA | https://abema.tv/ | 不要 | あり | ページ表示可。プレイヤーは readyState 0 のまま、play() は AbortError。DRM 再生は不可 (下記) |
+| TVer | https://tver.jp/ | 不要 | あり | selenium-chrome バックエンドで再生可。EME 解決。エピソードページで本編の DRM 動画が再生される (blob, 1280x720, currentTime が進む。15 秒のプリロール広告の後に本編)。CEF では再生不可 (下記) |
+| ABEMA | https://abema.tv/ | 不要 | あり | selenium-chrome バックエンドで再生可。EME 解決。トップページのライブ配信と、エピソードページ (無料視聴アンケート: 年齢・性別に回答後) の本編が再生される (blob, 1920x1080, currentTime が進む)。CEF では再生不可 (下記) |
 | YouTube Live | https://www.youtube.com/feed/live | 不要 | なし | 再生可 (映像+音声)。`/feed/live` は空の応答 (サーバ側) |
-| NHK ONE | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | ページ表示可。アカウント登録モーダルが出る。Windows UA では「このブラウザでは再生できません」は出なくなったが、DRM のため再生不可 (下記) |
+| NHK ONE | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。EME は解決するが、ログインなしでは動画なし。「ご利用にあたって」の確認 + ログインが必要 (Kimura の作業)。CEF では再生不可 (下記) |
 | TBS FREE | https://cu.tbs.co.jp/ | 不要 | なし (VOD) | ページ表示可 (見逃し配信カタログ) |
 | ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | ページ表示可 |
 | Twitch | https://www.twitch.tv/ | 不要 | なし | ページ表示可。動画はエラー #4000 (H.264 なし、下記)。UA偽装でも変わらず |
@@ -159,14 +166,47 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   再生できません」が表示されなくなったため。ただしアカウント登録
   モーダルと DRM が残り、再生は不可)。偽装が実際に送られていることは
   httpbin.org/user-agent で確認済み (3 プリセットとも)。
-- **DRM (Widevine) はこのビルドでは使えない** (2026-12-15 に確認)。
+- **DRM サービスは実 Chrome (Selenium) で見る** (`channels.toml` の
+  `[[web]]` の `backend = "selenium-chrome"`。TVer / ABEMA / NHK ONE)。
+  tv-viewer が chromedriver を子プロセスで起動し、thirtyfour クレートで
+  実 Chrome を駆動する。Chrome は別ウィンドウで開く (egui タイル内に
+  埋め込まない。タイルには「Chromeの別ウィンドウで再生中」と表示される)。
+  映像と音声は Chrome のウィンドウから出る。音声はシステムの音声出力
+  (PulseAudio 等) 経由で、1seg の cpal 経路は使わない。ログインは
+  Chrome のウィンドウの中で行い、Cookie は `~/.cache/tv-viewer/chrome`
+  に保存される (CEF の `~/.cache/tv-viewer/cef` とは別)。
+  サイトごとの `user_agent` も Chrome 側に適用される
+  (ChromeOptions の `--user-agent`。CEF のヘッダ上書きと違い、
+  `navigator.userAgent` (JS 側) も変わる)。DRM チャンネルから離れると
+  きやアプリ終了時には Chrome をきちんと閉じる (DRM チャンネル同士の
+  切替では Chrome を使い回す)。
+- **selenium-chrome バックエンドは x86_64 Linux でのみ動作する**。
+  Google Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、
+  ARM64 の公式ビルドはない (ARM では Chromium はあるが実 Chrome はない)。
+  そのため ARM 機等ではこのバックエンドは使えず、CEF バックエンドが
+  フォールバックになる。ubuntu-sub は x86_64 なので動作する。
+- **chromedriver は公式のものを `~/.local/bin` に置くこと**。
+  Ubuntu 26.04 の `/usr/bin/chromedriver` は Chromium snap を呼び出す
+  シェルスクリプトで、snap のサンドボックス内からは実 Chrome が見えず
+  セッションを作れない (`no chrome binary at /usr/bin/google-chrome`)。
+  公式の Chrome for Testing から google-chrome と同じメジャー
+  バージョン (159) のものを取って `~/.local/bin/chromedriver` に置く。
+  パッチ番号は完全一致しなくてよい (実績: Chrome 159.0.8154.58 に対し
+  chromedriver 159.0.8154.59 で動作)。tv-viewer は
+  `TV_VIEWER_CHROMEDRIVER` → `~/.local/bin/chromedriver` → PATH の順で
+  探し、snap のスタブは PATH 上にあっても使わない。
+  (入手例: `curl -sL -o /tmp/cd.zip
+  https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
+  && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)
+- **DRM (Widevine) は CEF では使えないが、実 Chrome では再生できる**。
   CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
   libcef.so に無い)、cef-rs に CDM 登録 API も無い。プロファイル下に
   CDM コンポーネントを手で置いても、起動時にコンポーネントアップデータ
   が削除する。実 Chrome では同じ CDM ファイルで EME が解決することを
   確認済みなので、問題は CEF 側の登録経路の欠如。TVer / ABEMA /
-  NHK ONE の DRM 保護ストリームは再生できない
-  (`requestMediaKeySystemAccess('com.widevine.alpha')` は
+  NHK ONE の DRM 保護ストリームは CEF では再生できないため、この3
+  サービスは selenium-chrome バックエンド (実 Chrome) で見る
+  (`requestMediaKeySystemAccess('com.widevine.alpha')` は CEF では
   NotSupportedError)。
 - **この CEF ビルドには H.264/AAC が無い** (プロプライエタリコーデック
   なし。`canPlayType` で H.264 は空、MSE H.264 は false。VP9/VP8/AV1 は
@@ -175,9 +215,11 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   H.264 付き CEF を自分でビルドすれば直る見込みだが未実施。
 - **TBS FREE は見逃し配信 (VOD) が中心**で、常時ライブ配信ではない。
   TBS のライブは TVer のリアルタイム配信で見る。
-- ログインが必要な機能 (コメント投稿など) は、埋め込みブラウザの中で
-  そのままログインする。Cookie は `~/.cache/tv-viewer/cef` に保存される。
+- ログインが必要な機能 (コメント投稿など) は、ブラウザの中でそのまま
+  ログインする。Cookie は CEF では `~/.cache/tv-viewer/cef`、実 Chrome
+  では `~/.cache/tv-viewer/chrome` に保存される。
 - 1seg に切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
+  DRM チャンネル (実 Chrome) から離れると、Chrome のウィンドウは閉じる。
 
 ## サイト運営者の皆様へのお願い (Chromium on Linux 対応について)
 
@@ -235,6 +277,11 @@ tv-viewer は、Chromium (CEF) を使って正規の Web サイトを視聴す�
   オフスクリーン描画で BGRA フレームを受け取り、音声は PCM で cpal へ。
   入力転送 (マウス/キーボード)、Widevine CDM の読み込み、サイトごとの
   User-Agent 偽装 (リクエスト単位のヘッダ上書き) もここで行う。
+- `src/chrome.rs` — 実 Google Chrome (Selenium/chromedriver) の
+  バックエンド。chromedriver を子プロセスで起動し、thirtyfour クレートで
+  駆動する。専用スレッドが tokio ランタイムと WebDriver セッションを持ち、
+  GUI とは mpsc チャンネルでやり取りする (ナビゲーションは非同期、JS
+  実行は応答付き)。DRM サービス用。
 - `src/audio.rs` — cpal 音声出力 (失敗時は映像のみで続行)。音声モード
   (主音声/副音声/ステレオ) のチャンネル振り分けもここで行う。
 - `scripts/rx1seg_live.py` — 旧ライブ用フローグラフ (Python)。現在は既定の
