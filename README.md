@@ -56,6 +56,42 @@ CEF は初回ビルド時に自動でダウンロードされる (`~/.local/shar
 ./scripts/bundle_cef.sh   # libcef.so や .pak、Widevine CDM (あれば) を target/release/ にコピー
 ```
 
+## インストール
+
+```sh
+cd ~/tv-viewer
+make install   # ~/.local/bin に入る (sudo 不要)
+```
+
+`make install` は次を入れる:
+
+- バイナリ: `~/.local/bin/tv-viewer`
+- CEF ランタイム: `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと)
+- Widevine CDM: `/opt/google/chrome/WidevineCdm` があれば一緒に束ねる (DRM サービスに必要。なければ DRM は再生できない)
+- ランチャー: `~/.local/share/applications/tv-viewer.desktop`
+- アイコン: `~/.local/share/icons/hicolor/scalable/apps/tv-viewer.svg`
+- 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tv-viewer のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
+
+インストール後はアプリメニューから「tv-viewer」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
+
+DRM サービス (TVer / ABEMA / NHK ONE) 用の chromedriver は `make install` では入らない。別途用意すること (`~/.local/bin/chromedriver` など。詳細は「Webチャンネル」の節を参照)。
+
+システム全体に入れる場合 (sudo が必要):
+
+```sh
+sudo make install PREFIX=/usr/local
+```
+
+アンインストール:
+
+```sh
+make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付けること
+```
+
+アンインストールしても `channels.toml`（GUIで保存した音声モード等の設定）は残ります。不要な場合は手動で削除してください。
+
+パッケージング用にステージングする場合: `make install DESTDIR=/tmp/stage`
+
 ## 起動方法
 
 ```sh
@@ -75,7 +111,7 @@ CEF は初回ビルド時に自動でダウンロードされる (`~/.local/shar
 ./target/release/tv-viewer --live-decode ch27 20
 ```
 
-デスクトップで使う場合: ターミナルから上記のコマンドで起動する。
+デスクトップで使う場合: `make install` 後はアプリメニューから「tv-viewer」を選んで起動できる。ターミナルから上記のコマンドで起動することもできる。
 初回起動・チャンネル切替から映像が出るまで 10〜25 秒ほどかかる
 (rx1seg 起動 + TMCC ロック + ストリーム判定のため)。
 音声は ALSA の既定出力 (48kHz ステレオ) から出る。

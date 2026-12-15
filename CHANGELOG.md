@@ -2,6 +2,31 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## .desktop ファイルと make install の追加 (2026-12-15)
+
+### 変更
+- isdbt-viewer のものを流用し、Name・Exec・Icon を tv-viewer 用に変えた
+  (`tv-viewer.desktop`、`assets/tv-viewer.svg`、オレンジのテレビ + 地球儀)。
+- `Makefile` を追加。`make install` はバイナリ・.desktop・アイコンに加え、
+  CEF のランタイムファイル (libcef.so 等、`locales/`、`WidevineCdm/`) も
+  バイナリの隣にインストールする (`scripts/bundle_cef.sh` の流儀。
+  バイナリは `-rpath $ORIGIN` でリンクされている)。
+  `scripts/bundle_cef.sh` に実行権限を付けた (これまで `bash` 経由で呼んでいた)。
+- `channels.toml` は tv-viewer の superset ([[web]] 8件)。インストール時に、
+  既存のファイルに `[[web]]` が無ければ `.bak` に退避して superset に置き換え、
+  あればそのまま残す。`make uninstall` は channels.toml / .bak を残す。
+- README のインストール手順を `make install` 中心に書き直した。
+
+### 検証 (2026-12-15)
+- `desktop-file-validate` をパス。
+- Xvfb 下で `gtk-launch tv-viewer` → 起動し、ch27 NHK G をライブ受信
+  (ロック、320x180 15fps)。CEF のサブプロセス (zygote、NetworkService) も
+  起動していることを確認。スクリーンショットで映像を確認。
+- 録画 ch27 TS のヘッドレス復号: 424 フレーム (従来通り)。
+- `make uninstall` / 再インストールを確認 (libcef.so、WidevineCdm を含む)。
+- 注意: CEF の探索順の関係で `~/.local/share/cef` が存在する場合はそちらが
+  優先され、`~/.local/bin` 隣の bundle は使われない (フォールバック用)。
+
 ## Chrome バイナリの場所を /opt/google/chrome/chrome に決め打ち (2026-12-15)
 
 ### 変更
