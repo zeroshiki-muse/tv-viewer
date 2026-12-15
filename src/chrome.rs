@@ -13,12 +13,16 @@
 //! CEF cannot play Widevine DRM streams (no CDM registration path in
 //! CEF 158), and this build has no H.264/AAC either, so DRM services
 //! (TVer / ABEMA / NHK ONE) play in a real Chrome window instead.
-//! Chrome is a separate window, not embedded in the egui tile: the
-//! tile shows a placeholder and the video + audio come from the Chrome
-//! window (audio goes straight to the system audio output, not through
-//! this app's cpal path).
+//! Chrome is a separate top-level window, but it is made to look
+//! embedded: it opens in `--app` mode (no tabs / address bar), its
+//! window-manager decorations are stripped via `_MOTIF_WM_HINTS`
+//! (see `crate::xwin`), and the driver thread moves/resizes it onto
+//! the egui video tile every time the parent window moves, resizes,
+//! or is raised, so the video sits exactly where the tile is. The
+//! tile itself shows a placeholder behind it. Audio goes straight to
+//! the system audio output, not through this app's cpal path.
 //!
-//! Architecture: tv-viewer-native spawns chromedriver as a child process and
+//! Architecture: tv-viewer spawns chromedriver as a child process and
 //! drives it with the thirtyfour crate. A dedicated driver thread owns
 //! the tokio runtime and the WebDriver session; the GUI talks to it
 //! through a std mpsc command channel so a slow navigation never blocks
@@ -26,8 +30,17 @@
 //! `state()` for the current URL / last error); `eval()` is blocking
 //! with a timeout (used by tests to check EME and playback state).
 //!
+//! Window follow: the GUI sends `ChromeCmd::Follow` with the tile's
+//! screen rect (physical pixels) whenever it changes, plus a
+//! keep-alive about twice a second. The driver thread owns the X11
+//! connection (`crate::xwin`): it finds the Chrome window by
+//! chromedriver's child PID, strips its decorations, and applies the
+//! rect (raised just above the parent window). A periodic tick also
+//! hides the Chrome window while the parent is minimized or on
+//! another workspace, and shows it again on restore.
+//!
 //! Chrome profile (cookies, logins) lives in
-//! `~/.cache/tv-viewer-native/chrome`, separate from the CEF profile, so a
+//! `~/.cache/tv-viewer/chrome`, separate from the CEF profile, so a
 //! login done in the Chrome window persists across restarts.
 //!
 //! Limitation: official Google Chrome for Linux is x86_64 only
@@ -49,12 +62,14 @@ use serde_json::Value;
 use thirtyfour::common::capabilities::chromium::ChromiumLikeCapabilities;
 use thirtyfour::prelude::*;
 
+use crate::xwin::{self, X11};
+
 /// Chrome profile (cookies, logins) directory.
 pub fn chrome_profile_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".cache/tv-viewer-native/chrome");
+        return PathBuf::from(home).join(".cache/tv-viewer/chrome");
     }
-    std::env::temp_dir().join("tv-viewer-native-chrome")
+    std::env::temp_dir().join("tv-viewer-chrome")
 }
 
 /// Real Chrome binary of the google-chrome-stable package.
@@ -177,6 +192,9 @@ pub struct ChromeState {
     /// Last failure (navigation / session creation), if any. Cleared
     /// on the next successful navigation.
     pub last_error: Option<String>,
+    /// X window id of the Chrome window, once the driver thread has
+    /// found it (None while the window is not up yet).
+    pub chrome_window: Option<u32>,
 }
 
 enum ChromeCmd {
@@ -200,6 +218,19 @@ enum ChromeCmd {
     /// autoplay). Returns whether one was found and clicked.
     ClickVideo {
         reply: Sender<Result<bool>>,
+    },
+    /// Move/resize the Chrome window onto the egui video tile.
+    /// (x, y, w, h) is the tile's screen rect in physical pixels;
+    /// `parent` is the egui window's X window id, used to raise
+    /// Chrome just above the parent (not above every window).
+    /// Fire-and-forget; the driver thread applies it (and keeps the
+    /// latest one while the Chrome window is not up yet).
+    Follow {
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        parent: Option<u32>,
     },
     Quit,
 }
@@ -270,6 +301,25 @@ impl ChromeBackend {
         if self.tx.send(cmd).is_err() {
             log::warn!("chrome driver thread is gone, cannot navigate to {url}");
         }
+    }
+
+    /// Move/resize the Chrome window onto the egui video tile
+    /// (fire-and-forget). (x, y, w, h) is the tile's screen rect in
+    /// physical pixels; `parent` is the egui window's X window id
+    /// (None until the GUI has found it). Call whenever the tile
+    /// moves/resizes, and about twice a second as a keep-alive so the
+    /// Chrome window stays just above the parent (a click on the
+    /// parent raises it above Chrome otherwise). No-op when no
+    /// Chrome session is open; the driver thread keeps the latest
+    /// rect and applies it once the window appears.
+    pub fn follow(&self, x: i32, y: i32, w: u32, h: u32, parent: Option<u32>) {
+        let _ = self.tx.send(ChromeCmd::Follow {
+            x,
+            y,
+            w,
+            h,
+            parent,
+        });
     }
 
     /// Run `script` in the current page and return its value (blocking,
@@ -375,6 +425,188 @@ fn driver_thread(rx: Receiver<ChromeCmd>, state: Arc<Mutex<ChromeState>>, profil
     rt.block_on(run_driver(rx, state, profile_dir));
 }
 
+/// X11 window-follow state, owned by the driver thread.
+struct WinState {
+    /// chromedriver's PID (the Chrome browser process is its child).
+    cd_pid: u32,
+    /// Lazily connected X11 client (None when DISPLAY is unset or
+    /// the server is unreachable; the connect is retried on each use).
+    x11: Option<X11>,
+    x11_failed_logged: bool,
+    /// X window id of the Chrome window, once found.
+    chrome_win: Option<u32>,
+    /// Whether we believe the Chrome window is currently mapped
+    /// (false while hidden for a minimized / other-workspace parent).
+    chrome_mapped: bool,
+    /// Latest tile rect from the GUI: (x, y, w, h, parent window).
+    last_follow: Option<(i32, i32, u32, u32, Option<u32>)>,
+}
+
+impl WinState {
+    fn new(cd_pid: u32) -> Self {
+        Self {
+            cd_pid,
+            x11: None,
+            x11_failed_logged: false,
+            chrome_win: None,
+            chrome_mapped: false,
+            last_follow: None,
+        }
+    }
+
+    /// (Re)connect to the X server, if not connected. False when
+    /// there is no display (headless run) or the server is down.
+    fn ensure_x11(&mut self) -> bool {
+        if self.x11.is_some() {
+            return true;
+        }
+        match X11::connect() {
+            Ok(x) => {
+                self.x11 = Some(x);
+                true
+            }
+            Err(e) => {
+                if !self.x11_failed_logged {
+                    self.x11_failed_logged = true;
+                    log::warn!("chrome window follow unavailable (no X11): {e:#}");
+                }
+                false
+            }
+        }
+    }
+
+    /// Forget the Chrome window (session restarted / closed).
+    fn forget_window(&mut self, state: &Arc<Mutex<ChromeState>>) {
+        self.chrome_win = None;
+        self.chrome_mapped = false;
+        state.lock().unwrap().chrome_window = None;
+    }
+
+    /// Apply the latest tile rect to the Chrome window (map it first
+    /// if it was hidden). No-op until the window is found.
+    fn apply_follow(&mut self) {
+        let (Some(w), Some((x, y, ww, hh, parent))) = (self.chrome_win, self.last_follow) else {
+            return;
+        };
+        let Some(x11) = self.x11.as_mut() else {
+            return;
+        };
+        if !self.chrome_mapped {
+            if let Err(e) = x11.map_window(w) {
+                log::warn!("chrome: cannot map window {w}: {e:#}");
+                return;
+            }
+            self.chrome_mapped = true;
+        }
+        // ConfigureWindow coordinates are given as the ABSOLUTE
+        // target: per ICCCM the client requests its position in
+        // root coordinates and the window manager translates it
+        // into the frame (subtracting the frame offset here
+        // double-compensates and lands the window at the wrong
+        // place — the window manager already does that translation).
+        if let Err(e) = x11.configure(w, x, y, ww, hh) {
+            log::warn!("chrome: cannot move/resize window {w}: {e:#}");
+        }
+        // Keep the Chrome window above the parent: stacking is
+        // decided between the top-level frames, so raise the Chrome
+        // frame above the parent's frame.
+        if let Some(p) = parent {
+            if let Err(e) = x11.raise_frame_above(w, p) {
+                log::debug!("chrome: cannot raise frame above parent: {e:#}");
+            }
+        }
+    }
+
+    /// Find the Chrome window (once a session is up), strip its
+    /// decorations, and snap it onto the tile.
+    fn discover(&mut self, state: &Arc<Mutex<ChromeState>>) {
+        if self.chrome_win.is_some() || !self.ensure_x11() {
+            return;
+        }
+        log::debug!(
+            "chrome discover: cd_pid={} children={:?}",
+            self.cd_pid,
+            xwin::child_pids(self.cd_pid)
+        );
+        let Some(x11) = self.x11.as_mut() else {
+            return;
+        };
+        let Some(w) = xwin::find_chrome_window(x11, self.cd_pid) else {
+            log::debug!("chrome discover: no window found yet");
+            return;
+        };
+        if let Err(e) = x11.set_no_decorations(w) {
+            log::warn!("chrome: cannot strip decorations of window {w}: {e:#}");
+        }
+        let title = x11.window_title(w).unwrap_or_default();
+        let geom = x11.get_geometry(w).ok();
+        log::info!("chrome: window {w} found (title {title:?}, geometry {geom:?}), decorations stripped");
+        self.chrome_win = Some(w);
+        self.chrome_mapped = true;
+        state.lock().unwrap().chrome_window = Some(w);
+        self.apply_follow();
+    }
+
+    /// Periodic tick (every ~500 ms while a session is open):
+    /// discover the window, hide it while the parent is minimized
+    /// or on another workspace, show it again on restore, and
+    /// re-apply the tile rect so the window stays just above the
+    /// parent (a click on the parent raises it above Chrome).
+    fn tick(&mut self, state: &Arc<Mutex<ChromeState>>) {
+        log::debug!(
+            "chrome tick: chrome_win={:?} last_follow={:?}",
+            self.chrome_win,
+            self.last_follow
+        );
+        if self.chrome_win.is_none() {
+            self.discover(state);
+            return;
+        }
+        let Some((_, _, _, _, parent)) = self.last_follow else {
+            return;
+        };
+        let Some(parent) = parent else {
+            return;
+        };
+        let Some(x11) = self.x11.as_mut() else {
+            return;
+        };
+        let Some(w) = self.chrome_win else {
+            return;
+        };
+        // Is the parent visible? Minimized (iconic) windows are
+        // Unmapped; a window on another workspace is on a different
+        // desktop than _NET_CURRENT_DESKTOP. Unknown states mean
+        // "visible" (never hide on a failed read).
+        let visible = (|| {
+            let map = x11.map_state(parent).ok()?;
+            if map != xwin::MAP_VIEWABLE {
+                return Some(false);
+            }
+            let cur = x11.current_desktop();
+            let desk = x11.window_desktop(parent);
+            match (cur, desk) {
+                (Some(c), Some(d)) if d != 0xFFFF_FFFF => Some(d == c),
+                _ => Some(true),
+            }
+        })()
+        .unwrap_or(true);
+        if !visible && self.chrome_mapped {
+            if x11.unmap_window(w).is_ok() {
+                self.chrome_mapped = false;
+                log::info!("chrome: parent not visible, hiding window {w}");
+            }
+        } else if visible && !self.chrome_mapped {
+            log::info!("chrome: parent visible again, showing window {w}");
+            self.apply_follow();
+        } else if visible {
+            // Keep-alive: re-apply the rect (raises Chrome just
+            // above the parent again).
+            self.apply_follow();
+        }
+    }
+}
+
 async fn run_driver(
     rx: Receiver<ChromeCmd>,
     state: Arc<Mutex<ChromeState>>,
@@ -401,7 +633,7 @@ async fn run_driver(
     let log_path = profile_dir
         .parent()
         .map(|p| p.join("chromedriver.log"))
-        .unwrap_or_else(|| std::env::temp_dir().join("tv-viewer-native-chromedriver.log"));
+        .unwrap_or_else(|| std::env::temp_dir().join("tv-viewer-chromedriver.log"));
     if let Err(e) = std::fs::create_dir_all(&profile_dir) {
         set_error(
             &state,
@@ -444,6 +676,13 @@ async fn run_driver(
     let server_url = format!("http://127.0.0.1:{port}");
     let mut session: Option<WebDriver> = None;
     let mut session_ua: Option<String> = None;
+    // X11 window-follow state (decorations, tile rect, minimize).
+    let mut win = WinState::new(child.id());
+    // The periodic window tick runs on a fixed schedule below
+    // (~500 ms), independent of command traffic: the GUI sends a
+    // Follow about twice a second, which would otherwise starve a
+    // recv_timeout-based tick.
+    let mut last_tick = std::time::Instant::now();
 
     // Cleanup helper: quit the session (bounded), then kill chromedriver.
     async fn shutdown_session(session: &mut Option<WebDriver>) {
@@ -452,16 +691,29 @@ async fn run_driver(
         }
     }
 
-    while let Ok(cmd) = rx.recv() {
-        match cmd {
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(cmd) => match cmd {
             ChromeCmd::Navigate { url, user_agent } => {
                 // A UA change needs a new session (UA is a launch arg).
                 if session.is_some() && session_ua != user_agent {
                     shutdown_session(&mut session).await;
+                    // The old Chrome window is gone with the session.
+                    win.forget_window(&state);
                 }
                 if session.is_none() {
-                    match create_session(&server_url, &profile_dir, &user_agent, &chrome_bin)
-                        .await
+                    let geometry = win
+                        .last_follow
+                        .map(|(x, y, w, h, _)| (x, y, w, h));
+                    match create_session(
+                        &server_url,
+                        &profile_dir,
+                        &user_agent,
+                        &chrome_bin,
+                        &url,
+                        geometry,
+                    )
+                    .await
                     {
                         Ok(d) => {
                             session = Some(d);
@@ -541,9 +793,23 @@ async fn run_driver(
                 };
                 let _ = reply.send(res);
             }
+            ChromeCmd::Follow { x, y, w, h, parent } => {
+                win.last_follow = Some((x, y, w, h, parent));
+                win.apply_follow();
+            }
             ChromeCmd::Quit => {
                 break;
             }
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        // Periodic tick on a fixed schedule (discover the Chrome
+        // window once the session is up; hide/show with the parent;
+        // keep the window raised just above the parent).
+        if session.is_some() && last_tick.elapsed() >= Duration::from_millis(500) {
+            last_tick = std::time::Instant::now();
+            win.tick(&state);
         }
     }
     shutdown_session(&mut session).await;
@@ -558,11 +824,21 @@ async fn create_session(
     profile_dir: &PathBuf,
     user_agent: &Option<String>,
     chrome_bin: &str,
+    url: &str,
+    geometry: Option<(i32, i32, u32, u32)>,
 ) -> Result<WebDriver> {
+    // Initial window rect: the tile's rect when known (the driver
+    // thread snaps the window onto the tile once it appears), else a
+    // 1280x720 default.
+    let (gx, gy, gw, gh) = geometry.unwrap_or((100, 100, 1280, 720));
     let mut caps = DesiredCapabilities::chrome();
     caps.set_binary(chrome_bin)?;
     caps.add_arg(&format!("--user-data-dir={}", profile_dir.display()))?;
-    caps.add_arg("--window-size=1280,720")?;
+    // App mode: no tabs / address bar, just the page. Decorations
+    // are stripped after launch (see WinState::discover).
+    caps.add_arg(&format!("--app={url}"))?;
+    caps.add_arg(&format!("--window-size={gw},{gh}"))?;
+    caps.add_arg(&format!("--window-position={gx},{gy}"))?;
     caps.add_arg("--no-first-run")?;
     // Hide the automation flag so sites see a normal Chrome
     // (navigator.webdriver would otherwise be true).
@@ -840,7 +1116,7 @@ mod tests {
             available(),
             "selenium-chrome backend unavailable (need google-chrome + chromedriver)"
         );
-        let profile = std::env::temp_dir().join("tv-viewer-native-chrome-drm-test");
+        let profile = std::env::temp_dir().join("tv-viewer-chrome-drm-test");
         let _ = std::fs::remove_dir_all(&profile);
         let mut backend =
             ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");

@@ -79,6 +79,20 @@ pub struct ViewerApp {
     /// first selenium-chrome channel. Kept alive across DRM->DRM
     /// switches; closed when leaving a DRM channel or on exit.
     chrome: Option<ChromeBackend>,
+    /// Screen rect of the video tile (content coordinates, points),
+    /// captured each frame while a Chrome channel is active, so the
+    /// Chrome window can be overlaid exactly on the tile.
+    chrome_tile_rect: Option<egui::Rect>,
+    /// Last tile rect sent to the Chrome backend (physical pixels),
+    /// for change detection.
+    chrome_follow_last: Option<(i32, i32, u32, u32)>,
+    /// When the last Follow was sent (keep-alive throttle).
+    chrome_follow_last_sent: Option<Instant>,
+    /// This process's own X window id (the egui parent window),
+    /// found lazily; used to raise Chrome just above the parent.
+    parent_win: Option<u32>,
+    /// When the parent window id was last looked up (retry throttle).
+    parent_win_last_try: Option<Instant>,
     /// Servo backend (Twitch: H.264 via GStreamer), created lazily on
     /// the first servo channel. One servoshell child process; restarted
     /// on channel switch (servoshell has no navigation IPC). Closed
@@ -153,7 +167,7 @@ impl ViewerApp {
             first_video_pts: None,
             last_shown_pts: None,
             audio_fwd_samples: 0,
-            chunk_csv: std::fs::File::create("/tmp/tv-viewer-native-audio-chunks.csv").ok().map(
+            chunk_csv: std::fs::File::create("/tmp/tv-viewer-audio-chunks.csv").ok().map(
                 |f| {
                     use std::io::Write;
                     let mut w = std::io::BufWriter::new(f);
@@ -177,6 +191,11 @@ impl ViewerApp {
             servo_available,
             web: None,
             chrome: None,
+            chrome_tile_rect: None,
+            chrome_follow_last: None,
+            chrome_follow_last_sent: None,
+            parent_win: None,
+            parent_win_last_try: None,
             servo: None,
             current_web: None,
             web_texture: None,
@@ -335,7 +354,7 @@ impl ViewerApp {
         self.current_web = Some(channel.clone());
         self.current = None;
         self.playing = true; // drives the repaint loop (status polling)
-        self.status = format!("Chrome: {} {} (別ウィンドウ)", channel.id, channel.name);
+        self.status = format!("Chrome: {} {} (タイルに表示)", channel.id, channel.name);
         log::info!("chrome channel -> {} {}", channel.id, channel.url);
     }
 
@@ -385,6 +404,11 @@ impl ViewerApp {
         if let Some(mut c) = self.chrome.take() {
             c.close();
         }
+        // The tile rect is gone with the window; the next Chrome
+        // channel re-sends it from the first frame.
+        self.chrome_tile_rect = None;
+        self.chrome_follow_last = None;
+        self.chrome_follow_last_sent = None;
     }
 
     /// Close the Servo backend (kill servoshell).
@@ -555,6 +579,66 @@ impl ViewerApp {
         self.is_chrome_channel() || self.is_servo_channel()
     }
 
+    /// Overlay the Chrome window onto the video tile
+    /// (selenium-chrome channels). Computes the tile's screen rect
+    /// from the parent window's content rect
+    /// (ViewportInfo::inner_rect) + the captured tile rect, in
+    /// physical pixels, and sends it to the driver thread when it
+    /// changes (plus a ~500 ms keep-alive so Chrome stays just above
+    /// the parent after a click raises the parent).
+    fn follow_chrome(&mut self, ctx: &egui::Context) {
+        let inner = ctx.input(|i| i.viewport().inner_rect);
+        if self.chrome_follow_last.is_none() {
+            log::debug!(
+                "follow_chrome: inner_rect={inner:?} tile={:?}",
+                self.chrome_tile_rect
+            );
+        }
+        let Some(inner) = inner else {
+            return;
+        };
+        let Some(tile) = self.chrome_tile_rect else {
+            return;
+        };
+        // Parent window id (lazy, for raise-above-parent). Found via
+        // _NET_WM_PID on this process; retried every 5 s until found.
+        if self.parent_win.is_none()
+            && self
+                .parent_win_last_try
+                .map(|t| t.elapsed() > Duration::from_secs(5))
+                .unwrap_or(true)
+        {
+            self.parent_win_last_try = Some(Instant::now());
+            if let Ok(mut x11) = crate::xwin::X11::connect() {
+                if let Ok(w) = x11.find_own_window() {
+                    self.parent_win = w;
+                    log::info!("chrome follow: parent window {w:?}");
+                }
+            }
+        }
+        let ppp = ctx.pixels_per_point();
+        let x = ((inner.min.x + tile.min.x) * ppp).round() as i32;
+        let y = ((inner.min.y + tile.min.y) * ppp).round() as i32;
+        let w = (tile.width() * ppp).round().max(1.0) as u32;
+        let h = (tile.height() * ppp).round().max(1.0) as u32;
+        let rect = (x, y, w, h);
+        let keep_alive = self
+            .chrome_follow_last_sent
+            .map(|t| t.elapsed() > Duration::from_millis(500))
+            .unwrap_or(true);
+        if self.chrome_follow_last != Some(rect) || keep_alive {
+            if let Some(chrome) = &self.chrome {
+                log::debug!(
+                    "follow_chrome: send rect=({x},{y},{w},{h}) parent={:?}",
+                    self.parent_win
+                );
+                chrome.follow(x, y, w, h, self.parent_win);
+            }
+            self.chrome_follow_last = Some(rect);
+            self.chrome_follow_last_sent = Some(Instant::now());
+        }
+    }
+
     /// Web (CEF) video tile: draw the latest painted frame, resize the
     /// CEF view to the tile, and forward pointer/keyboard input.
     /// Separate-window backends (selenium-chrome, Servo): the video
@@ -562,9 +646,21 @@ impl ViewerApp {
     fn show_web_video(&mut self, ui: &mut egui::Ui) {
         if self.is_external_window_channel() {
             let backend = if self.is_servo_channel() { "Servo" } else { "Chrome" };
-            ui.centered_and_justified(|ui| {
+            let heading = if self.is_servo_channel() {
+                "Servoの別ウィンドウで再生中".to_string()
+            } else {
+                // The Chrome window is overlaid exactly on this tile
+                // (see follow_chrome); this text sits behind it and
+                // only shows if Chrome fails to appear.
+                "Chromeで再生中（タイルに表示）".to_string()
+            };
+            // The tile rect is the whole remaining central area, NOT
+            // the centered_and_justified response (that is only the
+            // placeholder text block, which is much smaller).
+            let tile_rect = ui.available_rect_before_wrap();
+            let _resp = ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
-                    ui.heading(format!("{backend}の別ウィンドウで再生中"));
+                    ui.heading(heading);
                     if let Some(w) = &self.current_web {
                         ui.label(format!("{} — {}", w.id, w.name));
                     }
@@ -574,6 +670,12 @@ impl ViewerApp {
                     ));
                 });
             });
+            // The tile rect (content coordinates) for the Chrome
+            // overlay. Servo keeps its own separate window and does
+            // not follow the tile.
+            if self.is_chrome_channel() {
+                self.chrome_tile_rect = Some(tile_rect);
+            }
             return;
         }
         let Some(tex) = self.web_texture.clone() else {
@@ -938,7 +1040,8 @@ impl eframe::App for ViewerApp {
         }
         // Chrome backend: surface driver errors in the status line
         // (navigation / session failures happen async on the driver
-        // thread, so the GUI polls them here).
+        // thread, so the GUI polls them here). Also overlay the
+        // Chrome window onto the video tile.
         if self.is_chrome_channel() {
             if let Some(chrome) = &self.chrome {
                 let st = chrome.state();
@@ -946,6 +1049,7 @@ impl eframe::App for ViewerApp {
                     self.status = format!("Chrome: {e}");
                 }
             }
+            self.follow_chrome(ctx);
         }
         // Servo backend: surface spawn failures in the status line
         // (e.g. servoshell exiting right after start).
@@ -1097,7 +1201,7 @@ impl eframe::App for ViewerApp {
                         if let Some(chrome) = &self.chrome {
                             let st = chrome.state();
                             if st.running {
-                                ui.label("Chromeで再生中（別ウィンドウ）");
+                                ui.label("Chromeで再生中（タイルに表示）");
                             }
                         }
                     } else if self.is_servo_channel() {

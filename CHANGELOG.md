@@ -1,6 +1,44 @@
-# CHANGELOG — tv-viewer-native 開発の経緯
+# CHANGELOG — tv-viewer 開発の経緯
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
+
+## tv-viewer への復帰と Chrome ウィンドウの連動 (2026-12-15)
+
+### 変更
+- リポジトリ名・パッケージ名・バイナリ名を `tv-viewer` に戻した
+  (2026-12-15 15:30 の `tv-viewer-native` へのリネームを取り消し)。
+  `.desktop` は `tv-viewer.desktop` (Name・Exec・Icon も同名)、
+  アイコンは `assets/tv-viewer.svg`。プロファイルパスも
+  `~/.cache/tv-viewer/` に戻した。環境変数 (`TV_VIEWER_*`) は変更なし。
+  ローカルクローンは `~/tv-viewer-native` から `~/tv-viewer` に移動。
+  リモート URL を `git@github.com:zeroshiki-muse/tv-viewer.git` に更新。
+- README の非推奨の注意書きを削除した。新しい Chrome ベースの
+  アプリを作る案は取りやめ、Chrome 連携は tv-viewer の中で進める。
+- Servo バックエンドの非採用は維持する (Twitch は
+  `selenium-chrome` のまま。コードは `src/servo.rs` に残す)。
+
+### Chrome ウィンドウの装飾除去と親ウィンドウへの連動
+- selenium-chrome バックエンドの Chrome を `--app=<URL>` モード
+  (タブ・アドレスバーなし) で起動し、`--window-size` /
+  `--window-position` で初期位置・大きさを指定するようにした。
+- X11 の `_MOTIF_WM_HINTS` でタイトルバー・枠を消す (xfwm4 で
+  確認済み)。`xprop -f _MOTIF_WM_HINTS 32c` は型が CARDINAL になり
+  xfwm4 に無視されるため、プロパティの型を `_MOTIF_WM_HINTS`
+  アトムにして書き込む必要がある。実装は `src/xwin.rs` (std のみで
+  X11 プロトコルを直接話す。xdotool / xprop への依存なし)。
+- 親 (egui) ウィンドウの位置・大きさとビデオタイルのウィンドウ内
+  位置から Chrome ウィンドウをタイル領域にぴったり重ね、親の
+  移動・リサイズに追従させる (GUI がタイルの画面上の矩形を
+  `ChromeCmd::Follow` でドライバスレッドに送り、ドライバスレッド
+  が X11 の ConfigureWindow で移動・リサイズする。約 500 ms ごとの
+  キープアライブで親の直上に上げ直すため、親をクリックして親が
+  手前に来ても Chrome が戻る)。
+- 親を最小化すると Chrome ウィンドウも隠れ、復帰すると再表示される
+  (ドライバスレッドが 500 ms ごとに親の map 状態とワークスペースを
+  X11 で確認)。チャンネル切替時 (1seg / CEF への切替時) には
+  Chrome ウィンドウを閉じる (従来通り)。
+- 制限: X11 限定。フォーカスは親と Chrome で別々。速いドラッグでは
+  Chrome が一瞬遅れる。別ワークスペースでは Chrome は隠れる。
 
 ## tv-viewer-native へのリネームと非推奨化 (2026-12-15)
 

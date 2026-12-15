@@ -106,7 +106,7 @@ impl Config {
     }
 
     /// Where channels.toml lives: --channels arg, ./channels.toml,
-    /// ~/tv-viewer-native/channels.toml (or ~/isdbt-viewer/channels.toml for
+    /// ~/tv-viewer/channels.toml (or ~/isdbt-viewer/channels.toml for
     /// the old name), or next to the executable.
     pub fn find_config(arg: Option<&str>) -> Option<PathBuf> {
         if let Some(p) = arg {
@@ -120,7 +120,7 @@ impl Config {
             return Some(cwd);
         }
         if let Ok(home) = std::env::var("HOME") {
-            for name in ["tv-viewer-native/channels.toml", "isdbt-viewer/channels.toml"] {
+            for name in ["tv-viewer/channels.toml", "isdbt-viewer/channels.toml"] {
                 let p = PathBuf::from(&home).join(name);
                 if p.exists() {
                     return Some(p);

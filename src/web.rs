@@ -255,9 +255,9 @@ pub fn cef_dir() -> Option<PathBuf> {
 /// CEF profile (cookies, local storage, logins) directory.
 fn cache_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".cache/tv-viewer-native/cef");
+        return PathBuf::from(home).join(".cache/tv-viewer/cef");
     }
-    std::env::temp_dir().join("tv-viewer-native-cef")
+    std::env::temp_dir().join("tv-viewer-cef")
 }
 
 /// Widevine CDM (for DRM services): the path to libwidevinecdm.so, and

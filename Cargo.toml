@@ -7,7 +7,7 @@
 # The `cef` crate (CEF bindings) and the CEF runtime are third-party
 # (Apache-2.0/MIT and BSD, respectively); see NOTICE.md.
 [package]
-name = "tv-viewer-native"
+name = "tv-viewer"
 version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"

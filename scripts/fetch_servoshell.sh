@@ -5,7 +5,7 @@
 # Dedicated to the public domain under CC0 1.0 Universal.
 #
 # Download the prebuilt servoshell nightly (Servo, MPL-2.0) and
-# extract it to ~/.local/share/servo, where tv-viewer-native looks for it
+# extract it to ~/.local/share/servo, where tv-viewer looks for it
 # (see src/servo.rs: TV_VIEWER_SERVOSHELL -> ~/.local/bin/servoshell
 # -> ~/.local/share/servo/servo/servoshell -> PATH).
 # The tarball extracts to a servo/ subdirectory holding servoshell

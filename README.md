@@ -1,9 +1,4 @@
-# tv-viewer-native — 1seg + インターネットTV 視聴アプリ (Rust)
-
-> **非推奨 (Deprecated): このリポジトリは非推奨です。**
-> 後継は `tv-viewer` の名前を引き継ぐ新しい Chrome ベースのアプリ
-> (作成予定) です。本リポジトリはネイティブ実装 (CEF 埋め込み + 1seg)
-> の参考として残します。新規の利用は後継アプリをお待ちください。
+# tv-viewer — 1seg + インターネットTV 視聴アプリ (Rust)
 
 RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイムで表示するアプリ。
 受信部と再生部は分離されており、再生部は MPEG-TS を入力として受け取るだけ
@@ -32,14 +27,14 @@ NHK ONE、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で見られ
   3. 実行ファイルからの相対パス: リポジトリの隣に置いた
      `<repo>/../gr-isdbt-jp/build/apps/rx1seg`、またはリポジトリ内の
      `<repo>/gr-isdbt-jp/build/apps/rx1seg` (実行ファイルは
-     `<repo>/target/{release,debug}/tv-viewer-native` にあるものとする)
+     `<repo>/target/{release,debug}/tv-viewer` にあるものとする)
   4. カレントディレクトリからの相対パス: `gr-isdbt-jp/build/apps/rx1seg`、
      `../gr-isdbt-jp/build/apps/rx1seg`
   想定する配置は、gr-isdbt-jp の .deb をインストールする形。ビルドツリーから
   使う場合は、2つのリポジトリを並べて置く形:
   ```
   <parent>/
-    tv-viewer-native/      (このリポジトリ)
+    tv-viewer/      (このリポジトリ)
     gr-isdbt-jp/    (ビルド済み。build/apps/rx1seg があること)
   ```
   どれも見つからない場合はエラーを出して終了する。旧 Python フローグラフ用の
@@ -49,7 +44,7 @@ NHK ONE、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で見られ
 ## ビルド
 
 ```sh
-cd ~/tv-viewer-native
+cd ~/tv-viewer
 cargo build --release
 ```
 
@@ -64,20 +59,20 @@ CEF は初回ビルド時に自動でダウンロードされる (`~/.local/shar
 ## インストール
 
 ```sh
-cd ~/tv-viewer-native
+cd ~/tv-viewer
 make install   # ~/.local/bin に入る (sudo 不要)
 ```
 
 `make install` は次を入れる:
 
-- バイナリ: `~/.local/bin/tv-viewer-native`
+- バイナリ: `~/.local/bin/tv-viewer`
 - CEF ランタイム: `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと)
 - Widevine CDM: `/opt/google/chrome/WidevineCdm` があれば一緒に束ねる (DRM サービスに必要。なければ DRM は再生できない)
-- ランチャー: `~/.local/share/applications/tv-viewer-native.desktop`
-- アイコン: `~/.local/share/icons/hicolor/scalable/apps/tv-viewer-native.svg`
-- 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tv-viewer-native のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
+- ランチャー: `~/.local/share/applications/tv-viewer.desktop`
+- アイコン: `~/.local/share/icons/hicolor/scalable/apps/tv-viewer.svg`
+- 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tv-viewer のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
 
-インストール後はアプリメニューから「tv-viewer-native」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
+インストール後はアプリメニューから「tv-viewer」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
 
 DRM サービス (TVer / ABEMA / NHK ONE) 用の chromedriver は `make install` では入らない。別途用意すること (`~/.local/bin/chromedriver` など。詳細は「Webチャンネル」の節を参照)。
 
@@ -101,22 +96,22 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 
 ```sh
 # ライブ視聴 (ch27 NHK G で自動起動)
-./target/release/tv-viewer-native
+./target/release/tv-viewer
 
 # 録画TSファイルの再生
-./target/release/tv-viewer-native --file <録画TSファイル>
+./target/release/tv-viewer --file <録画TSファイル>
 
 # ヘッドレス復号テスト (GUIなしで復号し、1枚PNGを保存)
-./target/release/tv-viewer-native --play-file <ts> --png-out /tmp/frame.png
+./target/release/tv-viewer --play-file <ts> --png-out /tmp/frame.png
 
 # ヘッドレス受信テスト (GUIなしで約20秒受信し、パケット数・sync率を表示)
-./target/release/tv-viewer-native --live-test ch27 20
+./target/release/tv-viewer --live-test ch27 20
 
 # ヘッドレス受信+復号テスト (最初のフレームが出てから20秒ぶん復号し、PNGを保存)
-./target/release/tv-viewer-native --live-decode ch27 20
+./target/release/tv-viewer --live-decode ch27 20
 ```
 
-デスクトップで使う場合: `make install` 後はアプリメニューから「tv-viewer-native」を選んで起動できる。ターミナルから上記のコマンドで起動することもできる。
+デスクトップで使う場合: `make install` 後はアプリメニューから「tv-viewer」を選んで起動できる。ターミナルから上記のコマンドで起動することもできる。
 初回起動・チャンネル切替から映像が出るまで 10〜25 秒ほどかかる
 (rx1seg 起動 + TMCC ロック + ストリーム判定のため)。
 音声は ALSA の既定出力 (48kHz ステレオ) から出る。
@@ -128,7 +123,7 @@ Haswell iGPU の VA-API で H.264 復号できる (ドライバ Intel i965 2.4.1
 有効化は2通り (CLI が優先):
 
 ```sh
-./target/release/tv-viewer-native --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
+./target/release/tv-viewer --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
 # または channels.toml に hwaccel = "vaapi" と書く (永続化)
 ```
 
@@ -209,18 +204,35 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   httpbin.org/user-agent で確認済み (3 プリセットとも)。
 - **DRM サービスは実 Chrome (Selenium) で見る** (`channels.toml` の
   `[[web]]` の `backend = "selenium-chrome"`。TVer / ABEMA / NHK ONE)。
-  tv-viewer-native が chromedriver を子プロセスで起動し、thirtyfour クレートで
-  実 Chrome を駆動する。Chrome は別ウィンドウで開く (egui タイル内に
-  埋め込まない。タイルには「Chromeの別ウィンドウで再生中」と表示される)。
+  tv-viewer が chromedriver を子プロセスで起動し、thirtyfour クレートで
+  実 Chrome を駆動する。Chrome は別ウィンドウで開くが、見た目上は
+  egui タイルに埋め込まれているようにする: `--app=<URL>` モード
+  (タブ・アドレスバーなし) で起動し、X11 の `_MOTIF_WM_HINTS` で
+  ウィンドウ装飾 (タイトルバー・枠) を消し、親ウィンドウの移動・
+  リサイズに合わせて Chrome ウィンドウをタイル領域にぴったり重ねる
+  (タイルの画面上の位置は `ViewportInfo::inner_rect` + タイルの
+  ウィンドウ内位置から計算。親をクリックして親が手前に来ても、
+  約 500 ms ごとに Chrome を親の直上に上げ直す)。タイル自体には
+  「Chromeで再生中（タイルに表示）」と表示される (Chrome が出ない
+  場合の予備表示)。
   映像と音声は Chrome のウィンドウから出る。音声はシステムの音声出力
   (PulseAudio 等) 経由で、1seg の cpal 経路は使わない。ログインは
-  Chrome のウィンドウの中で行い、Cookie は `~/.cache/tv-viewer-native/chrome`
-  に保存される (CEF の `~/.cache/tv-viewer-native/cef` とは別)。
+  Chrome のウィンドウの中で行い、Cookie は `~/.cache/tv-viewer/chrome`
+  に保存される (CEF の `~/.cache/tv-viewer/cef` とは別)。
   サイトごとの `user_agent` も Chrome 側に適用される
   (ChromeOptions の `--user-agent`。CEF のヘッダ上書きと違い、
   `navigator.userAgent` (JS 側) も変わる)。DRM チャンネルから離れると
   きやアプリ終了時には Chrome をきちんと閉じる (DRM チャンネル同士の
-  切替では Chrome を使い回す)。
+  切替では Chrome を使い回す)。親ウィンドウを最小化すると Chrome
+  ウィンドウも隠れ、復帰すると再表示される (ドライバスレッドが
+  500 ms ごとに親の状態を X11 で確認。別ワークスペースに移った
+  場合も同様に隠れる)。
+  制限: X11 限定 (Wayland ではウィンドウ操作ができないため連動
+  しない)。フォーカスは親と Chrome で別々 (Chrome 側をクリック
+  すると Chrome にフォーカスが移る)。速いドラッグでは Chrome が
+  一瞬遅れて追従する。装飾除去は xfwm4 で確認済み (プロパティの
+  型を `_MOTIF_WM_HINTS` アトムにしないと xfwm4 は無視する。
+  実装は `src/xwin.rs`、std のみで X11 プロトコルを直接話す)。
 - **Servo バックエンドは実装済みだが非採用**。`src/servo.rs` に実装が
   あり、`channels.toml` の `[[web]]` の `backend = "servo"` で選べる。
   プリビルドの servoshell (Servo 0.9.0、nightly) を子プロセスで起動し、
@@ -241,7 +253,7 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   直接の H.264 MP4 ファイル (`<video src="....mp4">`) は再生できる。
 - **servoshell の入手方法**。プリビルドの nightly をダウンロードして
   展開する (`scripts/fetch_servoshell.sh` が `~/.local/share/servo`
-  に入れる。手動でも可)。tv-viewer-native は `TV_VIEWER_SERVOSHELL` →
+  に入れる。手動でも可)。tv-viewer は `TV_VIEWER_SERVOSHELL` →
   `~/.local/bin/servoshell` →
   `~/.local/share/servo/servo/servoshell` → PATH の順で探す。
   GStreamer のコーデックが必要
@@ -262,7 +274,7 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   公式の Chrome for Testing から google-chrome と同じメジャー
   バージョン (159) のものを取って `~/.local/bin/chromedriver` に置く。
   パッチ番号は完全一致しなくてよい (実績: Chrome 159.0.8154.58 に対し
-  chromedriver 159.0.8154.59 で動作)。tv-viewer-native は
+  chromedriver 159.0.8154.59 で動作)。tv-viewer は
   `TV_VIEWER_CHROMEDRIVER` → `~/.local/bin/chromedriver` → PATH の順で
   探し、snap のスタブは PATH 上にあっても使わない。
   (入手例: `curl -sL -o /tmp/cd.zip
@@ -293,20 +305,20 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
 - **TBS FREE は見逃し配信 (VOD) が中心**で、常時ライブ配信ではない。
   TBS のライブは TVer のリアルタイム配信で見る。
 - ログインが必要な機能 (コメント投稿など) は、ブラウザの中でそのまま
-  ログインする。Cookie は CEF では `~/.cache/tv-viewer-native/cef`、実 Chrome
-  では `~/.cache/tv-viewer-native/chrome` に保存される。
+  ログインする。Cookie は CEF では `~/.cache/tv-viewer/cef`、実 Chrome
+  では `~/.cache/tv-viewer/chrome` に保存される。
 - 1seg に切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
   DRM チャンネル (実 Chrome) から離れると、Chrome のウィンドウは閉じる。
 
 ## サイト運営者の皆様へのお願い (Chromium on Linux 対応について)
 
-tv-viewer-native は、Chromium (CEF) を使って正規の Web サイトを視聴するため
+tv-viewer は、Chromium (CEF) を使って正規の Web サイトを視聴するため
 のアプリです。視聴自体は正規の配信をそのまま見るもので、ダウンロード
 や録画、広告の除去などは行いません。
 
 それにもかかわらず、Linux 上の Chromium では「このブラウザでは再生
 できません」と表示されたり、再生が始まらなかったりするサイトがあります。
-このため tv-viewer-native には、サイトごとに User-Agent を変える苦肉の策
+このため tv-viewer には、サイトごとに User-Agent を変える苦肉の策
 (`channels.toml` の `user_agent`) を入れていますが、これは DRM や
 コーデックの問題を解決するものではなく、モバイルの UA ではサイトが
 モバイル版レイアウトを返すなど副作用もあります。何より、視聴者が自分の

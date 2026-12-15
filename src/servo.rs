@@ -23,9 +23,9 @@ use crate::web;
 ///
 /// Why a child process, not the `servo` crate: embedding the crate
 /// would build Servo (including SpiderMonkey, ~165 MB of C++) as part
-/// of tv-viewer-native — hours on this class of machine — and the embedding
+/// of tv-viewer — hours on this class of machine — and the embedding
 /// API still changes every monthly release. The prebuilt servoshell
-/// nightly is a single binary; tv-viewer-native spawns it with the channel
+/// nightly is a single binary; tv-viewer spawns it with the channel
 /// URL, the same shape as the selenium-chrome backend spawns Chrome.
 ///
 /// What plays (verified 2026-12-15 with the servoshell nightly,
@@ -52,7 +52,7 @@ use crate::web;
 /// uses servoshell's `-u` flag; only full literal strings and the
 /// `iphone-safari` constant apply — the engine-derived presets
 /// (`windows-chrome`, `android-chrome`) need servoshell's own UA,
-/// which tv-viewer-native does not know without launching it, so they warn
+/// which tv-viewer does not know without launching it, so they warn
 /// and are ignored (see [`resolve_user_agent`]).
 
 /// Search order for the servoshell binary:
@@ -124,7 +124,7 @@ fn parse_version_output(text: &str) -> Option<String> {
 /// flag. Only full literal strings and the `iphone-safari` constant
 /// apply (both are complete UA strings). The engine-derived presets
 /// (`windows-chrome`, `android-chrome`) warn and are ignored: they
-/// are derived from the engine's own UA, and tv-viewer-native does not know
+/// are derived from the engine's own UA, and tv-viewer does not know
 /// servoshell's UA without launching it.
 pub fn resolve_user_agent(spec: &str) -> Option<String> {
     if spec == web::UA_PRESET_IPHONE_SAFARI {
@@ -287,7 +287,7 @@ mod tests {
     use std::fs;
 
     fn test_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tv-viewer-native-servo-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("tv-viewer-servo-test-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
