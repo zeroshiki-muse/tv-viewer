@@ -59,14 +59,39 @@ pub const WINDOWS_PLATFORM_TOKEN: &str = "(Windows NT 10.0; Win64; x64)";
 /// Preset name for the Windows-Chrome UA (see resolve_user_agent).
 pub const UA_PRESET_WINDOWS_CHROME: &str = "windows-chrome";
 
+/// Platform token Chrome on Android sends in its User-Agent. Since
+/// Chrome 110 the Android UA is reduced to a frozen literal: the
+/// Android version is always `10` and the device model is always `K`,
+/// on every phone; only the Chrome major version moves. (Sources:
+/// Google's User-Agent reduction docs, MDN.)
+pub const ANDROID_PLATFORM_TOKEN: &str = "(Linux; Android 10; K)";
+
+/// Preset name for the Android-Chrome UA (see resolve_user_agent).
+pub const UA_PRESET_ANDROID_CHROME: &str = "android-chrome";
+
+/// Preset name for the iPhone-Safari UA (see resolve_user_agent).
+pub const UA_PRESET_IPHONE_SAFARI: &str = "iphone-safari";
+
+/// iPhone Safari User-Agent (Safari 26 on iPhone, as actually sent).
+/// Since Safari 26 the `iPhone OS` token is frozen at an iOS 18.x
+/// value (here `18_6`) and the Safari version is in `Version/26.0`.
+/// Unlike the other presets this one cannot be derived from the
+/// engine's own UA (different engine and versioning), so it is the
+/// documented real-world string, recorded verbatim. It may go stale
+/// as Safari advances — update this constant, or use a literal
+/// `user_agent` instead.
+pub const IPHONE_SAFARI_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
+
 /// Resolve a per-site User-Agent spec (channels.toml `user_agent`) to the
 /// UA string to send, given the UA CEF would send by default
 /// (`default_ua`, read from the request itself). Returns None when no
 /// spoofing should happen (spec invalid, or the preset cannot be derived
-/// from the default UA). The UA string is never invented: the preset only
-/// swaps the platform token of the engine's own UA (so the Chrome version
-/// stays the engine's real one), and a literal must be a full
-/// "Mozilla/5.0 ..." string.
+/// from the default UA). The UA string is never invented: the
+/// windows-chrome and android-chrome presets only swap the platform
+/// token of the engine's own UA (so the Chrome version stays the
+/// engine's real one), the iphone-safari preset is the documented
+/// real-world Safari 26 string (see IPHONE_SAFARI_UA), and a literal
+/// must be a full "Mozilla/5.0 ..." string.
 ///
 /// Note: this only rewrites the User-Agent *header* of outgoing
 /// requests. `navigator.userAgent` in JavaScript still reports CEF's
@@ -82,6 +107,29 @@ pub fn resolve_user_agent(spec: &str, default_ua: &str) -> Option<String> {
             );
             None
         }
+    } else if spec == UA_PRESET_ANDROID_CHROME {
+        // Derive from the engine's own UA: swap the platform token
+        // and add the `Mobile` marker before `Safari/...`, so the
+        // Chrome version stays the engine's real one.
+        if !default_ua.contains(LINUX_PLATFORM_TOKEN) {
+            log::warn!(
+                "cannot derive android-chrome UA: default UA has no Linux platform token: {default_ua}"
+            );
+            None
+        } else if !default_ua.contains("Safari/") {
+            log::warn!(
+                "cannot derive android-chrome UA: default UA has no Safari token: {default_ua}"
+            );
+            None
+        } else {
+            Some(
+                default_ua
+                    .replacen(LINUX_PLATFORM_TOKEN, ANDROID_PLATFORM_TOKEN, 1)
+                    .replacen("Safari/", "Mobile Safari/", 1),
+            )
+        }
+    } else if spec == UA_PRESET_IPHONE_SAFARI {
+        Some(IPHONE_SAFARI_UA.to_string())
     } else if spec.starts_with("Mozilla/5.0")
         && !spec.contains(['\r', '\n'])
         && spec.len() < 512
@@ -1031,6 +1079,38 @@ mod tests {
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/158.0.0.0 Safari/537.36"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn ua_preset_android_chrome() {
+        // Measured default UA of this CEF build (2026-12-15, httpbin):
+        // Chrome/158.0.0.0. The preset swaps only the platform token
+        // and adds the `Mobile` marker, so the version stays the
+        // engine's real one.
+        let def = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+        assert_eq!(
+            super::resolve_user_agent("android-chrome", def).as_deref(),
+            Some("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36")
+        );
+        // No Linux token to swap: no spoofing (never invent a UA).
+        assert_eq!(
+            super::resolve_user_agent(
+                "android-chrome",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/158.0.0.0 Safari/537.36"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn ua_preset_iphone_safari() {
+        // Safari 26 on iPhone, as actually sent (see IPHONE_SAFARI_UA).
+        // Independent of the engine's UA: the default is ignored.
+        let def = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+        assert_eq!(
+            super::resolve_user_agent("iphone-safari", def).as_deref(),
+            Some(super::IPHONE_SAFARI_UA)
         );
     }
 

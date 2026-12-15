@@ -2,6 +2,45 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## モバイル User-Agent プリセットとサイト運営者へのお願い (2026-12-15)
+
+### 変更
+- `user_agent` プリセットに `android-chrome` と `iphone-safari` を追加
+  (既定ではどのサイトにも適用しない。選択肢として用意するだけ)。
+  - `android-chrome`: エンジン自身の UA から導出。プラットフォーム部分
+    を `(Linux; Android 10; K)` (Chrome 110 以来の削減済み・固定値。
+    実機の Android バージョンや機種名は入らない) に置き換え、`Mobile`
+    を付ける。Chrome のバージョンはエンジンの実測値 (158.0.0.0) のまま。
+    送られる文字列: `Mozilla/5.0 (Linux; Android 10; K)
+    AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile
+    Safari/537.36`。
+  - `iphone-safari`: エンジンの UA からは導出できない (別エンジン・別
+    バージョン体系) ため、Safari 26 on iPhone の実際の文字列を定数として
+    記録: `Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)
+    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148
+    Safari/604.1` (Safari 26 以来 `iPhone OS` トークンは iOS 18.x 値で
+    固定され、Safari のバージョンは `Version/26.0` に入る)。Safari の進版
+    で古くなる可能性があり、その場合は定数の更新かリテラル指定で対応する。
+  - ユニットテスト 2 件追加 (`android-chrome` の導出、`iphone-safari`
+    の文字列)。
+- README に「サイト運営者の皆様へのお願い」節を追加。Chromium on Linux
+  からの正規の視聴への対応を懇願する文面と、著作権法第20条第2項第3号
+  への言及 (条文を正確に引用、出典明記。e-Gov 法令検索で確認)。
+  プロジェクトの立場・理解として書き、「法的助言ではない」旨の留保を
+  入れた。モバイル UA の注意点 (モバイル版レイアウトが返る、
+  `navigator.userAgent` は Linux のまま、DRM・H.264 不足は解決しない)
+  も併記した。
+
+### 検証
+- httpbin.org/user-agent で 3 プリセットすべての UA が実際に送られること
+  を確認 (スクリーンショットで目視)。モバイルプリセットは「直す」ための
+  ものではなく選択肢であり、前回の再確認結果 (UA 偽装で直ったサイトは
+  なし。原因は DRM / H.264 不足) は変わらない。
+- 回帰: 録画 ch27 TS のヘッドレス復号は 424 フレーム・音声 663 フレーム
+  (従来通り)。ライブ ch27 はヘッドレス 15 秒で 3,671 パケット・同期率
+  100%・ロックあり。Xvfb GUI でも 15.0fps・ロック表示・映像あり (NHK G)。
+  `cargo test --release` 10 件パス。
+
 ## サイトごとの User-Agent 偽装 (2026-12-15)
 
 ### 経緯

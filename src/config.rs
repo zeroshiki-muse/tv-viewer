@@ -33,7 +33,9 @@ pub struct WebChannel {
     pub url: String,
     /// Optional per-site User-Agent override (see web::resolve_user_agent):
     /// "windows-chrome" (preset: this engine's UA with the platform token
-    /// swapped to Windows 11 + Chrome) or a full literal UA string.
+    /// swapped to Windows 11 + Chrome), "android-chrome" (preset: this
+    /// engine's UA as Chrome on Android), "iphone-safari" (preset: the
+    /// real iPhone Safari UA), or a full literal UA string.
     /// None (default) = no spoofing, CEF sends its own UA.
     #[serde(default)]
     pub user_agent: Option<String>,

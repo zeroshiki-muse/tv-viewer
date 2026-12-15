@@ -65,7 +65,11 @@ freq_mhz = 557.142857
 # Per-site User-Agent spoofing (optional `user_agent` per [[web]]):
 # "windows-chrome" sends this engine's UA with the platform token
 # swapped to Windows 11 + Chrome (some sites reject Linux/Chrome UAs);
-# a full "Mozilla/5.0 ..." string is used as-is. Absent = no spoofing.
+# "android-chrome" sends it as Chrome on Android (Mobile);
+# "iphone-safari" sends the real iPhone Safari UA. A full
+# "Mozilla/5.0 ..." string is used as-is. Absent = no spoofing.
+# Mobile UAs make sites return their mobile layout; they do not fix
+# DRM or missing H.264.
 # Verified 2026-12-15: spoofing changed nothing for Rチャンネル / TVer /
 # ABEMA / Twitch (their failures are DRM or missing H.264, not UA
 # blocks), so only NHK ONE keeps it — its "このブラウザでは再生できま
