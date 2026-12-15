@@ -42,6 +42,8 @@ pub struct X11 {
     atom_net_wm_desktop: u32,
     atom_net_current_desktop: u32,
     atom_net_client_list: u32,
+    atom_wm_transient_for: u32,
+    atom_window: u32,
 }
 
 const OP_INTERN_ATOM: u8 = 16;
@@ -170,6 +172,8 @@ impl X11 {
             atom_net_wm_desktop: 0,
             atom_net_current_desktop: 0,
             atom_net_client_list: 0,
+            atom_wm_transient_for: 0,
+            atom_window: 0,
         };
         x.atom_motif_hints = x.intern_atom("_MOTIF_WM_HINTS")?;
         x.atom_net_wm_pid = x.intern_atom("_NET_WM_PID")?;
@@ -177,6 +181,8 @@ impl X11 {
         x.atom_net_wm_desktop = x.intern_atom("_NET_WM_DESKTOP")?;
         x.atom_net_current_desktop = x.intern_atom("_NET_CURRENT_DESKTOP")?;
         x.atom_net_client_list = x.intern_atom("_NET_CLIENT_LIST")?;
+        x.atom_wm_transient_for = x.intern_atom("WM_TRANSIENT_FOR")?;
+        x.atom_window = x.intern_atom("WINDOW")?;
         Ok(x)
     }
 
@@ -468,6 +474,50 @@ impl X11 {
             req.extend_from_slice(&v.to_le_bytes());
         }
         self.send(&req)
+    }
+
+    /// Mark `win` as a transient window for `parent`
+    /// (`WM_TRANSIENT_FOR`, type WINDOW, value = the parent window
+    /// id). The window manager then keeps the transient above its
+    /// parent (and raises it with the parent), so a drag that
+    /// re-raises the parent cannot sink the transient below it.
+    /// This is the WM-level fix for the Chrome window going under
+    /// the parent while the parent is dragged; the explicit raise
+    /// in `raise_frame_above` stays as a fallback. Deliberately
+    /// not `_NET_WM_STATE_ABOVE`: that would put the window above
+    /// every window, not just the parent.
+    pub fn set_transient_for(&mut self, win: u32, parent: u32) -> anyhow::Result<()> {
+        let _seq = self.next_seq();
+        // Header (24 bytes) + 1 value (4 bytes) = 28 bytes = 7 units.
+        let len_units = 7u16;
+        let mut req = Vec::with_capacity(28);
+        req.push(OP_CHANGE_PROPERTY);
+        req.push(0); // mode: Replace
+        req.extend_from_slice(&len_units.to_le_bytes());
+        req.extend_from_slice(&win.to_le_bytes());
+        req.extend_from_slice(&self.atom_wm_transient_for.to_le_bytes());
+        req.extend_from_slice(&self.atom_window.to_le_bytes()); // type = WINDOW
+        req.push(32); // format
+        req.extend_from_slice(&[0, 0, 0]); // pad
+        req.extend_from_slice(&1u32.to_le_bytes()); // value length (1 CARD32)
+        req.extend_from_slice(&parent.to_le_bytes());
+        self.send(&req)
+    }
+
+    /// Absolute (root-relative) geometry of the top-level frame
+    /// containing `win`. The frame is a direct child of the root,
+    /// so its (x, y) is the screen position. Used to record where
+    /// the window manager actually placed a window (e.g. to check
+    /// whether Chrome's --window-position was honoured). When the
+    /// window is not reparented its parent is the root, so the
+    /// window itself is the top-level window.
+    pub fn frame_geometry(&mut self, win: u32) -> anyhow::Result<(i32, i32, u32, u32)> {
+        let frame = self.query_parent(win)?;
+        if frame == self.root {
+            self.get_geometry(win)
+        } else {
+            self.get_geometry(frame)
+        }
     }
 
     /// Move + resize `win` to (x, y, w, h). The coordinates are

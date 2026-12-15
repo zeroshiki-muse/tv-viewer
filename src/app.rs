@@ -88,6 +88,14 @@ pub struct ViewerApp {
     chrome_follow_last: Option<(i32, i32, u32, u32)>,
     /// When the last Follow was sent (keep-alive throttle).
     chrome_follow_last_sent: Option<Instant>,
+    /// A Chrome navigation waiting for the first Follow, so the
+    /// session is created with the correct --window-position hint
+    /// (the tile rect) instead of the (100,100) default. Fired from
+    /// the next frame once follow_chrome has run (or after a 2s
+    /// fallback if the tile rect never appears). The hint is only a
+    /// hint (the WM may override it); the X11 follow is what
+    /// positions the window reliably. (url, user-agent, queued at)
+    pending_chrome_navigate: Option<(String, Option<String>, Instant)>,
     /// This process's own X window id (the egui parent window),
     /// found lazily; used to raise Chrome just above the parent.
     parent_win: Option<u32>,
@@ -194,6 +202,7 @@ impl ViewerApp {
             chrome_tile_rect: None,
             chrome_follow_last: None,
             chrome_follow_last_sent: None,
+            pending_chrome_navigate: None,
             parent_win: None,
             parent_win_last_try: None,
             servo: None,
@@ -348,9 +357,14 @@ impl ViewerApp {
             let def = chrome::default_user_agent().unwrap_or_default();
             web::resolve_user_agent(spec, &def)
         });
-        if let Some(chrome) = &self.chrome {
-            chrome.navigate(&channel.url, ua.as_deref());
-        }
+        // Do not navigate yet: wait one frame for follow_chrome to
+        // send the tile rect first, so the session is created with
+        // the correct --window-position hint (the tile rect) instead
+        // of the (100,100) default. Fired from update() once the tile
+        // rect is set (or after a 2s fallback). The hint is only a
+        // hint; the X11 follow positions the window reliably.
+        self.pending_chrome_navigate =
+            Some((channel.url.clone(), ua, Instant::now()));
         self.current_web = Some(channel.clone());
         self.current = None;
         self.playing = true; // drives the repaint loop (status polling)
@@ -409,6 +423,7 @@ impl ViewerApp {
         self.chrome_tile_rect = None;
         self.chrome_follow_last = None;
         self.chrome_follow_last_sent = None;
+        self.pending_chrome_navigate = None;
     }
 
     /// Close the Servo backend (kill servoshell).
@@ -1050,6 +1065,25 @@ impl eframe::App for ViewerApp {
                 }
             }
             self.follow_chrome(ctx);
+            // Fire a pending Chrome navigation now that the tile rect
+            // has been sent (so --window-position gets the right
+            // hint), or after a 2s fallback if the tile never
+            // appears. Firing here (after follow_chrome) is what
+            // makes the first Navigate see the tile rect.
+            let fire = match &self.pending_chrome_navigate {
+                Some((_, _, since)) => {
+                    self.chrome_tile_rect.is_some()
+                        || since.elapsed() >= Duration::from_secs(2)
+                }
+                None => false,
+            };
+            if fire {
+                if let Some((url, ua, _)) = self.pending_chrome_navigate.take() {
+                    if let Some(chrome) = &self.chrome {
+                        chrome.navigate(&url, ua.as_deref());
+                    }
+                }
+            }
         }
         // Servo backend: surface spawn failures in the status line
         // (e.g. servoshell exiting right after start).

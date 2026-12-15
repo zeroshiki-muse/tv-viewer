@@ -35,9 +35,16 @@
 //! keep-alive about twice a second. The driver thread owns the X11
 //! connection (`crate::xwin`): it finds the Chrome window by
 //! chromedriver's child PID, strips its decorations, and applies the
-//! rect (raised just above the parent window). A periodic tick also
-//! hides the Chrome window while the parent is minimized or on
-//! another workspace, and shows it again on restore.
+//! rect (raised just above the parent window). Discovery is
+//! immediate — the window is looked for on every loop iteration and
+//! on every Follow, not only on the 500 ms tick — so the first
+//! ConfigureWindow lands as soon as the window exists (Chrome's
+//! --window-position is only a hint on X11: the WM may override it,
+//! so the driver never relies on it). Stacking is kept above the
+//! parent at the WM level with `WM_TRANSIENT_FOR` (the explicit
+//! raise stays as a fallback). A periodic tick also hides the
+//! Chrome window while the parent is minimized or on another
+//! workspace, and shows it again on restore.
 //!
 //! Chrome profile (cookies, logins) lives in
 //! `~/.cache/tv-viewer/chrome`, separate from the CEF profile, so a
@@ -440,6 +447,10 @@ struct WinState {
     chrome_mapped: bool,
     /// Latest tile rect from the GUI: (x, y, w, h, parent window).
     last_follow: Option<(i32, i32, u32, u32, Option<u32>)>,
+    /// (Chrome window, parent) for which WM_TRANSIENT_FOR has
+    /// already been set (the property is idempotent, but there is
+    /// no need to rewrite it on every tick).
+    transient_set_for: Option<(u32, u32)>,
 }
 
 impl WinState {
@@ -451,6 +462,7 @@ impl WinState {
             chrome_win: None,
             chrome_mapped: false,
             last_follow: None,
+            transient_set_for: None,
         }
     }
 
@@ -479,6 +491,7 @@ impl WinState {
     fn forget_window(&mut self, state: &Arc<Mutex<ChromeState>>) {
         self.chrome_win = None;
         self.chrome_mapped = false;
+        self.transient_set_for = None;
         state.lock().unwrap().chrome_window = None;
     }
 
@@ -491,6 +504,27 @@ impl WinState {
         let Some(x11) = self.x11.as_mut() else {
             return;
         };
+        // Keep the Chrome window above its parent at the window
+        // manager level: WM_TRANSIENT_FOR makes xfwm4 keep the
+        // transient above the parent (and raise it with the parent),
+        // so a drag that re-raises the parent cannot sink Chrome
+        // below it. Set once per (window, parent) pair; the explicit
+        // raise below stays as a fallback. Deliberately not
+        // _NET_WM_STATE_ABOVE: that would put Chrome above every
+        // window, not just the parent.
+        if let Some(p) = parent {
+            if self.transient_set_for != Some((w, p)) {
+                match x11.set_transient_for(w, p) {
+                    Ok(()) => {
+                        self.transient_set_for = Some((w, p));
+                        log::info!("chrome: window {w} transient for parent {p}");
+                    }
+                    Err(e) => {
+                        log::debug!("chrome: cannot set transient-for on window {w}: {e:#}");
+                    }
+                }
+            }
+        }
         if !self.chrome_mapped {
             if let Err(e) = x11.map_window(w) {
                 log::warn!("chrome: cannot map window {w}: {e:#}");
@@ -517,11 +551,15 @@ impl WinState {
         }
     }
 
-    /// Find the Chrome window (once a session is up), strip its
-    /// decorations, and snap it onto the tile.
-    fn discover(&mut self, state: &Arc<Mutex<ChromeState>>) {
+    /// Find the Chrome window (once a session is up) and strip its
+    /// decorations. Returns true when the window was just found.
+    /// The caller applies the tile rect right after (see
+    /// `apply_follow`); discovery itself does not wait for the
+    /// 500 ms tick, so the first ConfigureWindow lands as soon as
+    /// the window exists.
+    fn discover(&mut self, state: &Arc<Mutex<ChromeState>>) -> bool {
         if self.chrome_win.is_some() || !self.ensure_x11() {
-            return;
+            return false;
         }
         log::debug!(
             "chrome discover: cd_pid={} children={:?}",
@@ -529,22 +567,34 @@ impl WinState {
             xwin::child_pids(self.cd_pid)
         );
         let Some(x11) = self.x11.as_mut() else {
-            return;
+            return false;
         };
         let Some(w) = xwin::find_chrome_window(x11, self.cd_pid) else {
             log::debug!("chrome discover: no window found yet");
-            return;
+            return false;
         };
+        // Frame geometry as the window manager / Chrome placed it,
+        // before we touch it, next to the rect we asked for: the
+        // evidence for whether Chrome's --window-position was
+        // honoured. (On X11 the flag is unreliable: the WM may
+        // override it and session restore may interfere, so the
+        // driver never relies on it — the tile rect is applied here
+        // with ConfigureWindow instead.)
+        let requested = self
+            .last_follow
+            .map(|(x, y, ww, hh, _)| (x, y, ww, hh));
+        let frame_before = x11.frame_geometry(w).ok();
+        log::info!("chrome: window {w} found, frame before strip {frame_before:?} (requested {requested:?})");
         if let Err(e) = x11.set_no_decorations(w) {
             log::warn!("chrome: cannot strip decorations of window {w}: {e:#}");
         }
         let title = x11.window_title(w).unwrap_or_default();
-        let geom = x11.get_geometry(w).ok();
-        log::info!("chrome: window {w} found (title {title:?}, geometry {geom:?}), decorations stripped");
+        let frame_after = x11.frame_geometry(w).ok();
+        log::info!("chrome: window {w} (title {title:?}), frame after strip {frame_after:?}, decorations stripped");
         self.chrome_win = Some(w);
         self.chrome_mapped = true;
         state.lock().unwrap().chrome_window = Some(w);
-        self.apply_follow();
+        true
     }
 
     /// Periodic tick (every ~500 ms while a session is open):
@@ -559,7 +609,9 @@ impl WinState {
             self.last_follow
         );
         if self.chrome_win.is_none() {
-            self.discover(state);
+            if self.discover(state) {
+                self.apply_follow();
+            }
             return;
         }
         let Some((_, _, _, _, parent)) = self.last_follow else {
@@ -726,6 +778,14 @@ async fn run_driver(
                     }
                 }
                 let Some(d) = &session else { continue };
+                // The Chrome window may already exist (created during
+                // session start); position it now, before the
+                // navigation blocks the loop, so a wrong initial
+                // position is visible for as little as possible.
+                // (The fast-poll after goto catches it if it does not
+                // exist yet.)
+                win.discover(&state);
+                win.apply_follow();
                 match tokio::time::timeout(Duration::from_secs(45), d.goto(&url)).await {
                     Ok(Ok(())) => {
                         clear_error(&state);
@@ -795,6 +855,11 @@ async fn run_driver(
             }
             ChromeCmd::Follow { x, y, w, h, parent } => {
                 win.last_follow = Some((x, y, w, h, parent));
+                // Discover immediately (do not wait for the 500 ms
+                // tick): the window may have just appeared, and the
+                // first ConfigureWindow should land as soon as the
+                // window is found, not up to a tick later.
+                win.discover(&state);
                 win.apply_follow();
             }
             ChromeCmd::Quit => {
@@ -803,6 +868,15 @@ async fn run_driver(
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        // Discover the Chrome window as soon as it appears (do not
+        // wait for the 500 ms tick below): poll on every loop
+        // iteration while the window is not found, so the first
+        // ConfigureWindow lands within ~100 ms of the window being
+        // mapped. Once found, discover() is a no-op and this costs
+        // nothing.
+        if session.is_some() && win.discover(&state) {
+            win.apply_follow();
         }
         // Periodic tick on a fixed schedule (discover the Chrome
         // window once the session is up; hide/show with the parent;
@@ -829,8 +903,13 @@ async fn create_session(
 ) -> Result<WebDriver> {
     // Initial window rect: the tile's rect when known (the driver
     // thread snaps the window onto the tile once it appears), else a
-    // 1280x720 default.
+    // 1280x720 default. This is only a hint: on X11 the window
+    // manager may override --window-position and Chrome's session
+    // restore may interfere, so the driver never relies on it — the
+    // tile rect is applied with ConfigureWindow once the window is
+    // found (see WinState::discover / apply_follow).
     let (gx, gy, gw, gh) = geometry.unwrap_or((100, 100, 1280, 720));
+    log::info!("chrome: create session geometry request position=({gx},{gy}) size=({gw}x{gh}) (from last_follow={geometry:?})");
     let mut caps = DesiredCapabilities::chrome();
     caps.set_binary(chrome_bin)?;
     caps.add_arg(&format!("--user-data-dir={}", profile_dir.display()))?;
