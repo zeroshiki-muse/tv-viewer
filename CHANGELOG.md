@@ -1,4 +1,41 @@
-# CHANGELOG — tv-viewer 開発の経緯
+# CHANGELOG — tv-viewer-native 開発の経緯
+
+時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
+
+## tv-viewer-native へのリネームと非推奨化 (2026-12-15)
+
+### 変更
+- リポジトリを `zeroshiki-muse/tv-viewer` から
+  `zeroshiki-muse/tv-viewer-native` にリネーム (GitHub 上でリネーム済み。
+  旧 URL は新 URL へ 301 リダイレクト)。
+- パッケージ名・バイナリ名を `tv-viewer-native` に変更 (Cargo.toml)。
+  `.desktop` は `tv-viewer-native.desktop` (Name・Exec・Icon も同名)、
+  アイコンは `assets/tv-viewer-native.svg`。Makefile の `BIN` も変更。
+- ウィンドウタイトル、プロファイルパス
+  (`~/.cache/tv-viewer-native/cef` /
+  `~/.cache/tv-viewer-native/chrome`)、一時ファイル名も新名に統一。
+  環境変数 (`TV_VIEWER_*`) は変更なし。
+- ローカルクローンは `~/tv-viewer` から `~/tv-viewer-native` に移動。
+  リモート URL を `git@github.com:zeroshiki-muse/tv-viewer-native.git`
+  に更新。
+- `make uninstall` で旧名のインストール物を外し、`make install` で
+  新名で入れ直した (旧 `tv-viewer` バイナリ・`.desktop` は残さない)。
+
+### 非推奨化
+- このリポジトリは非推奨。後継は `tv-viewer` の名前を引き継ぐ新しい
+  Chrome ベースのアプリ (作成予定)。本リポジトリはネイティブ実装
+  (CEF 埋め込み + 1seg) の参考として残す。
+
+## Servo バックエンドの非採用 (2026-12-15)
+
+### 決定
+- Servo バックエンド (servoshell) は実装済みだが採用しないことにした。
+  理由: 別ウィンドウになること、音が出ないこと、速度が遅いこと。
+- Twitch の `backend` を `servo` から `selenium-chrome` に戻した
+  (実 Chrome で Twitch は再生できる)。
+- コードは削除せず残す (`src/servo.rs`、`scripts/fetch_servoshell.sh`)。
+  README と `channels.toml` の説明を「実装済みだが非採用」に更新した。
+
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 

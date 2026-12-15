@@ -9,15 +9,15 @@
 // env_logger); those libraries remain under their own licenses.
 // See NOTICE.md.
 
-//! tv-viewer: watch Japanese 1seg (ISDB-T) live via RTL-SDR + gr-isdbt-jp (rx1seg),
+//! tv-viewer-native: watch Japanese 1seg (ISDB-T) live via RTL-SDR + gr-isdbt-jp (rx1seg),
 //! plus internet TV / live streaming via an embedded Chromium (CEF) web view,
 //! or real Google Chrome via Selenium for DRM services (Widevine).
 //!
 //! Modes:
-//!   tv-viewer                          GUI (live, pick a channel)
-//!   tv-viewer --file <ts>              GUI, play a recorded TS file
-//!   tv-viewer --play-file <ts>         headless decode test (+ PNG)
-//!   tv-viewer --live-test <ch> [secs]  headless live receive test
+//!   tv-viewer-native                          GUI (live, pick a channel)
+//!   tv-viewer-native --file <ts>              GUI, play a recorded TS file
+//!   tv-viewer-native --play-file <ts>         headless decode test (+ PNG)
+//!   tv-viewer-native --live-test <ch> [secs]  headless live receive test
 
 mod app;
 mod audio;
@@ -205,7 +205,7 @@ fn main() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([960.0, 640.0])
-            .with_title("tv-viewer"),
+            .with_title("tv-viewer-native"),
         ..Default::default()
     };
     // Real Google Chrome (selenium-chrome backend, DRM services):
@@ -228,7 +228,7 @@ fn main() -> Result<()> {
         }
     };
     let result = eframe::run_native(
-        "tv-viewer",
+        "tv-viewer-native",
         options,
         Box::new(move |_cc| {
             Ok(Box::new(app::ViewerApp::new(
@@ -253,22 +253,22 @@ fn main() -> Result<()> {
 
 fn print_help() {
     eprintln!(
-        "tv-viewer: watch Japanese 1seg live (RTL-SDR + gr-isdbt-jp (rx1seg))\n\
+        "tv-viewer-native: watch Japanese 1seg live (RTL-SDR + gr-isdbt-jp (rx1seg))\n\
          and internet TV / live streaming (embedded Chromium/CEF,\n\
          or real Google Chrome via Selenium for DRM services)\n\
          \n\
          Usage:\n\
-         \x20 tv-viewer                       GUI, live (pick a channel)\n\
-         \x20 tv-viewer --file <ts>           GUI, play a recorded TS file\n\
-         \x20 tv-viewer --web <id>            GUI, start on a web channel (e.g. youtube-live)\n\
-         \x20 tv-viewer --play-file <ts>      headless decode test (prints stats, saves a PNG)\n\
-         \x20 tv-viewer --live-test <ch> [s]  headless live receive test\n\
-         \x20 tv-viewer --live-decode <ch> [s] headless live receive + decode test\n\
-         \x20 tv-viewer --sync-log <ch> [s]    headless A/V sync measurement (CSV + summary)\n\
-         \x20 tv-viewer --channels <path>     channels.toml location\n\
+         \x20 tv-viewer-native                       GUI, live (pick a channel)\n\
+         \x20 tv-viewer-native --file <ts>           GUI, play a recorded TS file\n\
+         \x20 tv-viewer-native --web <id>            GUI, start on a web channel (e.g. youtube-live)\n\
+         \x20 tv-viewer-native --play-file <ts>      headless decode test (prints stats, saves a PNG)\n\
+         \x20 tv-viewer-native --live-test <ch> [s]  headless live receive test\n\
+         \x20 tv-viewer-native --live-decode <ch> [s] headless live receive + decode test\n\
+         \x20 tv-viewer-native --sync-log <ch> [s]    headless A/V sync measurement (CSV + summary)\n\
+         \x20 tv-viewer-native --channels <path>     channels.toml location\n\
          \n\
          Options:\n\
-         \x20 --png-out <path>   PNG output for --play-file (default: /tmp/tv-viewer-frame.png)\n\
+         \x20 --png-out <path>   PNG output for --play-file (default: /tmp/tv-viewer-native-frame.png)\n\
          \x20 --hwaccel none|vaapi  hardware decoding (default none; overrides channels.toml)\n\
          \x20 --audio-delay-ms <n>  A/V sync trim in ms (default 0; overrides channels.toml)\n\
          \x20   positive delays video (use when lips move before the sound)"
@@ -277,7 +277,7 @@ fn print_help() {
 
 /// Headless decode test: decode a recorded TS, report stats, save one PNG.
 fn play_file_test(path: &str, png_out: Option<&str>, hwaccel: HwAccel) -> Result<()> {
-    let png_path = png_out.unwrap_or("/tmp/tv-viewer-frame.png");
+    let png_path = png_out.unwrap_or("/tmp/tv-viewer-native-frame.png");
     let (tx, rx) = mpsc::sync_channel::<PlayerEvent>(1024);
     let (atx, arx) = mpsc::channel::<player::AudioChunk>();
     let mut player = Player::start(path.to_string(), 48000, 2, true, hwaccel, tx, atx);
@@ -442,7 +442,7 @@ fn live_decode_mode(
     }
     let idx = if frames.len() > 75 { 75 } else { frames.len() - 1 };
     let frame = &frames[idx];
-    let png_path = "/tmp/tv-viewer-live.png";
+    let png_path = "/tmp/tv-viewer-native-live.png";
     player::save_png(&frame.rgb, frame.width, frame.height, png_path)?;
     println!(
         "saved PNG: {png_path} ({}x{}, frame #{idx} of {}) decoder={decoder}",

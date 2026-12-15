@@ -18,7 +18,7 @@
 //! window (audio goes straight to the system audio output, not through
 //! this app's cpal path).
 //!
-//! Architecture: tv-viewer spawns chromedriver as a child process and
+//! Architecture: tv-viewer-native spawns chromedriver as a child process and
 //! drives it with the thirtyfour crate. A dedicated driver thread owns
 //! the tokio runtime and the WebDriver session; the GUI talks to it
 //! through a std mpsc command channel so a slow navigation never blocks
@@ -27,7 +27,7 @@
 //! with a timeout (used by tests to check EME and playback state).
 //!
 //! Chrome profile (cookies, logins) lives in
-//! `~/.cache/tv-viewer/chrome`, separate from the CEF profile, so a
+//! `~/.cache/tv-viewer-native/chrome`, separate from the CEF profile, so a
 //! login done in the Chrome window persists across restarts.
 //!
 //! Limitation: official Google Chrome for Linux is x86_64 only
@@ -52,9 +52,9 @@ use thirtyfour::prelude::*;
 /// Chrome profile (cookies, logins) directory.
 pub fn chrome_profile_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".cache/tv-viewer/chrome");
+        return PathBuf::from(home).join(".cache/tv-viewer-native/chrome");
     }
-    std::env::temp_dir().join("tv-viewer-chrome")
+    std::env::temp_dir().join("tv-viewer-native-chrome")
 }
 
 /// Real Chrome binary of the google-chrome-stable package.
@@ -401,7 +401,7 @@ async fn run_driver(
     let log_path = profile_dir
         .parent()
         .map(|p| p.join("chromedriver.log"))
-        .unwrap_or_else(|| std::env::temp_dir().join("tv-viewer-chromedriver.log"));
+        .unwrap_or_else(|| std::env::temp_dir().join("tv-viewer-native-chromedriver.log"));
     if let Err(e) = std::fs::create_dir_all(&profile_dir) {
         set_error(
             &state,
@@ -840,7 +840,7 @@ mod tests {
             available(),
             "selenium-chrome backend unavailable (need google-chrome + chromedriver)"
         );
-        let profile = std::env::temp_dir().join("tv-viewer-chrome-drm-test");
+        let profile = std::env::temp_dir().join("tv-viewer-native-chrome-drm-test");
         let _ = std::fs::remove_dir_all(&profile);
         let mut backend =
             ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");

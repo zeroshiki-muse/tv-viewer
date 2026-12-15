@@ -153,7 +153,7 @@ impl ViewerApp {
             first_video_pts: None,
             last_shown_pts: None,
             audio_fwd_samples: 0,
-            chunk_csv: std::fs::File::create("/tmp/tv-viewer-audio-chunks.csv").ok().map(
+            chunk_csv: std::fs::File::create("/tmp/tv-viewer-native-audio-chunks.csv").ok().map(
                 |f| {
                     use std::io::Write;
                     let mut w = std::io::BufWriter::new(f);

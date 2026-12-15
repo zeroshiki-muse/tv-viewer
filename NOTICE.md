@@ -1,4 +1,4 @@
-# tv-viewer — License notice
+# tv-viewer-native — License notice
 
 ## Summary
 
