@@ -2,6 +2,95 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## 全 Web チャンネルを selenium-chrome に切り替え + ライブページ優先・チャンネルごとの表示 (2026-12-15)
+
+### 変更
+- 全67エントリの `backend` を `selenium-chrome` にした (YouTube Live、
+  Rチャンネル、TBS FREE、ニコニコ生放送を CEF から切り替え。TVer /
+  ABEMA / NHK ONE / Twitch は既に selenium-chrome)。8サービス +
+  ABEMA 59チャンネル。
+- CEF と Servo はフォールバックとして残す。コードは削除しない
+  (`src/web.rs`、`src/servo.rs`、`scripts/fetch_servoshell.sh`)。
+  `backend` オプション (cef / selenium-chrome / servo) は引き続き選べる。
+  既定のバックエンドは `cef` のまま。
+- ライブページ優先・チャンネルごとの表示: 1seg と同じようにチャンネル
+  単位のエントリを並べた。
+  - TVer ライブ (`https://tver.jp/live/`): リアルタイム配信のライブ
+    一覧ページ。各局のタブがある。TVer のライブ URL は番組ごと
+    (`tver.jp/live/simul/<id>`、ローテーションする) のため、局ごとの
+    固定 URL は作れない。トップページ (`tver.jp/`) からライブ一覧に
+    変更した。
+  - ABEMA: チャンネル単位のエントリを 59ch 追加した
+    (`https://abema.tv/now-on-air/<id>`)。チャンネル名と ID は
+    `https://abema.tv/timetable` の「チャンネル別」から取得した
+    (API `https://api.abema.io/v1/channels` と同じ一覧)。裸の
+    `https://abema.tv/now-on-air` は存在しない (2026-12-15 に 404 を確認)
+    が、`/now-on-air/<id>` は存在する (59 URL 全て HTTP 200 を確認)。
+    チャンネル編成は頻繁に変わるため、この一覧は 2026-12-15 の
+    スナップショットで、将来の更新が必要になる可能性がある。トップページ
+    (`https://abema.tv/`) のエントリは削除した。チャンネル名は短くして
+    ある (「チャンネル」を除く。例: ABEMA NEWSチャンネル → ABEMA NEWS)。
+    ABEMA のチャンネル一覧は `channels.toml` のコメントにも日付を書いた。
+  - NHK ONE を NHK G (`https://www.web.nhk/tv/g1`) と NHK E
+    (`https://www.web.nhk/tv/e1`) の2エントリに分けた。
+    Eテレのページが存在することは 2026-12-15 に確認済み。
+  - Rチャンネル (`https://channel.rakuten.co.jp/`): 55チャンネル
+    (2026-12-01) あり、チャンネルは `?channel=<数字>` の ID で指定するが
+    ID とチャンネルの対応が公開情報から確認できないため、トップページ
+    (ライブ一覧) をエントリにする。
+  - YouTube Live (`https://www.youtube.com/feed/live`)、Twitch
+    (`https://www.twitch.tv/`)、ニコニコ生放送
+    (`https://live.nicovideo.jp/`) はライブ一覧・フィードページを
+    エントリにする (配信中の個別番組は動的なため固定のチャンネル一覧は
+    作らない)。
+  - TBS FREE (`https://cu.tbs.co.jp/playlist/simul`): 同時配信
+    (ライブ) ページをエントリにした (利用者から教えてもらった URL) 。
+    selenium-chrome に切り替えた。
+- README のサービス表・バックエンド説明を更新した。`src/config.rs` /
+  `src/app.rs` のコメントも更新した (ロジックの変更なし)。
+
+### 既知の問題
+- 実機デスクトップで、マウスカーソルが消えることがある (原因不明。
+  2026-12-15 に利用者が報告。未調査)。
+
+### 検証 (2026-12-15, Xvfb + xfwm4)
+- `cargo build --release` OK、`cargo test --release` 24 passed / 0 failed /
+  4 ignored、録画 ch27 TS のヘッドレス復号 424 フレーム (1seg 回帰 OK)。
+- GUI テスト (全9サービスを `tv-viewer --web <id>` で起動、スクリーンショット
+  `gui-<id>.jpg`): 全ページ表示可。
+  - Rチャンネル: ライブ一覧ページ表示可 (日テレNEWS 12/15 17:00-18:00、
+    視聴するボタン、チャンネル一覧)。大きな楽天広告モーダルが中央を覆う。
+    読み込みが重く、ページの load イベントが 45 秒でタイムアウトする
+    ことがある (ページ自体は表示される)。
+  - TVer ライブ: ライブ一覧ページ表示可 (各局のタブ、リアルタイム、
+    配信予定の番組)。
+  - ABEMA (トップページ。当時は1エントリ): ページ表示可 (番組と視聴する
+    ボタン、番組サムネイル)。59チャンネルへの置き換え後、ABEMA NEWS
+    チャンネル (`now-on-air/abema-news`) の GUI 表示も確認済み (生 18時のLIVEニュース、
+    12月15日(火) 18:00〜19:00)。スクリーンショット `gui2-abema-news.jpg`。
+  - YouTube Live: `/feed/live` は空 (ライブ配信の一覧が表示されない。
+    サーバ側の挙動)。ページ自体は表示される。
+  - NHK ONE (NHK G / NHK E): 両方ともページ表示可 (G 総合 / Eテレ、
+    現在放送中)。「NHK ONE アカウント登録のお願い」モーダルが出て、
+    ログインなしでは動画なし (従来通り)。
+  - TBS FREE: 同時配信ページ表示可 (TBS FREE ヘッダ、Live/Stream タブ、
+    「LIVE 配信中」バッジ)。新 URL (`/playlist/simul`) で確認。
+  - ニコニコ生放送: ページ表示可 (ヘッダ、検索、放送するボタン、
+    トップナビ)。
+  - Twitch: フロントページ表示可 (ライブバッジ付きの配信)。
+- DRM テスト (`chrome_drm_services`, Xvfb): 1 passed / 0 failed、480.50 秒。67 チャンネル全てで EME (Widevine) 解決 ok。
+  再生確認: TVer は VOD エピソード (`tver.jp/episodes/epli40zg68`、blob 1280x720、currentTime が進む) で再生、ABEMA NEWS は
+  `now-on-air/abema-news` でアンケート回答後に再生、Twitch はフロントページで再生。
+  NHK ONE (NHK G / NHK E) は EME 解決するが動画なし (ログイン壁、従来通り)。
+  その他のチャンネルは EME 解決＋ランディングページ表示まで確認。
+  注: TVer ライブ一覧ページの番組は配信予定の時間帯だと再生されないため、
+  再生確認は常に視聴可能な VOD エピソードで行っている。
+- 自動化インフォバー: `excludeSwitches: ["enable-automation"]` をセッション作成時に設定
+  (`src/chrome.rs` の `create_session`) し、Chrome ウィンドウ上部の「Chrome は自動テスト
+  ソフトウェアによって制御されています」インフォバーを消した。`--disable-infobars` は
+  現在は効かないため使っていない。GUI 確認済み (スクリーンショット
+  `gui2-abema-news.jpg` / `gui2-tver.jpg` でインフォバーなし)。
+
 ## Chrome ウィンドウ連動の不具合修正 (初期位置・ドラッグ時の隠れ) (2026-12-15)
 
 ### 不具合と原因

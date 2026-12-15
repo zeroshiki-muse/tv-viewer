@@ -75,9 +75,9 @@ pub struct ViewerApp {
     servo_available: bool,
     /// Web browser (CEF), created lazily on the first web channel.
     web: Option<WebBrowser>,
-    /// Selenium/Chrome backend (DRM services), created lazily on the
-    /// first selenium-chrome channel. Kept alive across DRM->DRM
-    /// switches; closed when leaving a DRM channel or on exit.
+    /// Selenium/Chrome backend (all web channels), created lazily on the
+    /// first selenium-chrome channel. Kept alive across web->web
+    /// switches; closed when leaving a web channel or on exit.
     chrome: Option<ChromeBackend>,
     /// Screen rect of the video tile (content coordinates, points),
     /// captured each frame while a Chrome channel is active, so the
@@ -101,7 +101,7 @@ pub struct ViewerApp {
     parent_win: Option<u32>,
     /// When the parent window id was last looked up (retry throttle).
     parent_win_last_try: Option<Instant>,
-    /// Servo backend (Twitch: H.264 via GStreamer), created lazily on
+    /// Servo backend (fallback, not adopted: H.264 via GStreamer), created lazily on
     /// the first servo channel. One servoshell child process; restarted
     /// on channel switch (servoshell has no navigation IPC). Closed
     /// when leaving a Servo channel or on exit.
@@ -329,7 +329,7 @@ impl ViewerApp {
     }
 
     /// Selenium/Chrome backend: real Google Chrome in a separate window
-    /// (DRM services). The egui tile shows a placeholder; the video and
+    /// (all web channels). The egui tile shows a placeholder; the video and
     /// audio come from the Chrome window.
     fn start_chrome_channel(&mut self, channel: &WebChannel) {
         if !self.chrome_available {

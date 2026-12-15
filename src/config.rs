@@ -26,7 +26,7 @@ pub struct Channel {
 }
 
 /// Internet TV / live streaming channel (CEF web view, or real Chrome
-/// via Selenium for DRM services).
+/// via Selenium — now the backend for all web channels).
 #[derive(Debug, Clone, Deserialize)]
 pub struct WebChannel {
     pub id: String,
@@ -42,10 +42,11 @@ pub struct WebChannel {
     pub user_agent: Option<String>,
     /// Backend: "cef" (default, embedded CEF web view in the egui tile),
     /// "selenium-chrome" (real Google Chrome via Selenium /
-    /// chromedriver, in a separate window; used for DRM services that
-    /// need Widevine, which CEF cannot provide), or "servo" (prebuilt
-    /// servoshell in a separate window; H.264 via GStreamer, used for
-    /// Twitch, which CEF cannot play).
+    /// chromedriver, in a separate window; now used for all web
+    /// channels — DRM services need Widevine, which CEF cannot
+    /// provide, and Twitch needs H.264, which CEF lacks), or "servo"
+    /// (prebuilt servoshell in a separate window; H.264 via
+    /// GStreamer, not adopted — kept as a fallback).
     #[serde(default)]
     pub backend: Option<String>,
 }
