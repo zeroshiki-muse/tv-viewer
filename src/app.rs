@@ -245,6 +245,10 @@ impl ViewerApp {
             }
         }
         if let Some(web) = &self.web {
+            // Per-site User-Agent spoofing (channels.toml `user_agent`;
+            // None = no spoofing). Set before navigating so the new
+            // channel's requests carry it from the first one.
+            web.set_user_agent(channel.user_agent.as_deref());
             web.load_url(&channel.url);
         }
         self.current_web = Some(channel.clone());

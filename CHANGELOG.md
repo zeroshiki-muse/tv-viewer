@@ -2,6 +2,62 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## サイトごとの User-Agent 偽装 (2026-12-15)
+
+### 経緯
+- Linux/Chrome の UA を弾くサイトがあるのでは、という指摘から、サイト
+  ごとの UA 偽装システムを入れて、繋がらなかった 5 サイト (NHK ONE /
+  Twitch / TVer / ABEMA / Rチャンネル) を再確認した。ドングルの購入は
+  この日キャンセルになったため、マルチビュー用のドングル増設は進めていない。
+
+### 変更
+- `channels.toml` の `[[web]]` に任意の `user_agent` を追加。`windows-chrome`
+  (プリセット) かフル文字列のリテラルを指定できる。無指定 (既定) は偽装なし。
+- `src/web.rs` に `resolve_user_agent` (プリセットはエンジン自身の UA の
+  プラットフォーム部分だけを `(Windows NT 10.0; Win64; x64)` に置き換える。
+  UA 文字列はでっち上げない。リテラルは `Mozilla/5.0 ...` のフル文字列のみ
+  受け付け、CR/LF を含むものは拒否) と、リクエスト単位のヘッダ上書き
+  (`CefRequestHandler` → `CefResourceRequestHandler::on_before_resource_load`
+  で `User-Agent` ヘッダを `set_header_by_name`。`ReturnValue::CONTINUE` を
+  返すこと。既定値は RV_CANCEL なので注意) を追加。グローバルの
+  `CefSettings.user_agent` は使っていない (全サイトに適用されてしまうため)。
+  ブラウザはチャンネル間で使い回すため、切替時に `WebBrowser::set_user_agent`
+  で仕様を差し替えてから `load_url` する。
+- `channels.toml` は最終的に NHK ONE だけ `user_agent = "windows-chrome"`
+  を残した (下記の再確認結果による)。
+
+### 検証
+- UA が実際に送られていることを httpbin.org/user-agent で確認。
+  偽装なし: `Mozilla/5.0 (X11; Linux x86_64) ... Chrome/158.0.0.0 ...`、
+  `windows-chrome`: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...
+  Chrome/158.0.0.0 ...`。`navigator.userAgent` はヘッダ偽装では変わらない
+  (JS 側は Linux のまま)。ユニットテスト 2 件追加 (プリセットの導出、
+  リテラル/不正値の扱い)。
+- 再確認結果 (Xvfb + CDP による DOM/動画状態の確認。すべて UA 偽装あり。
+  TVer トップと Rチャンネルは偽装なしの対照実験も実施し、同じ結果だった):
+  - NHK ONE: 「このブラウザでは再生できません」は出なくなった。代わりに
+    アカウント登録モーダルが表示され、video 要素はソース無し・停止のまま。
+    EME は NotSupportedError。再生不可 (ログインの壁 + DRM)。
+  - Twitch: エラー #4000 のまま
+    (「このビデオは利用できないか、このブラウザに対応していません」)。
+    H.264 不足が原因で、UA では直らない。
+  - TVer: トップのヒーロー動画は偽装あり/なしとも無し (時間帯による変動)。
+    エピソードページでは「互換性のあるソースが見つかりませんでした」。
+    EME は NotSupportedError。再生不可 (DRM)。
+  - ABEMA: video 要素は MSE の blob ソース付きだが readyState 0 のまま、
+    play() は AbortError。EME は NotSupportedError。再生不可 (DRM)。
+    初回アンケートは今回は出なかった (Cookie で完了済みの模様)。
+  - Rチャンネル: 「視聴する」でプレイヤーは読み込み中のスピナーのまま、
+    video 要素ができない。偽装あり/なしで同じ。再生不可。
+  - 結論: UA 偽装で直ったサイトはなかった。失敗の原因は DRM
+    (TVer/ABEMA/NHK ONE) と H.264 不足 (Twitch、Rチャンネルもその可能性)
+    で、Linux UA ブロックではない。残る対応は H.264 付き CEF のビルドと
+    Widevine CDM 登録経路の確立 (別途の作業)。
+- 回帰: 録画 ch27 TS のヘッドレス復号は 424 フレーム (従来通り)。
+  YouTube Live (Big Buck Bunny 視聴ページ) は再生継続を確認
+  (paused=false、t=14.8s、音声 48kHz 2ch)。ライブ ch27 は Xvfb GUI で
+  15.0fps・ロック表示・映像あり (NHK G)。`cargo test --release` 8 件パス。
+
 ## isdbt-viewer をフォークして tv-viewer に (2026-12-15)
 
 ### 経緯

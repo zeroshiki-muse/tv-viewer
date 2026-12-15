@@ -127,23 +127,36 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
 
 | チャンネル | URL | ログイン | DRM (Widevine) | 確認結果 (2026-12-15, Xvfb) |
 | --- | --- | --- | --- | --- |
-| Rチャンネル | https://channel.rakuten.co.jp/ | 不要 | なし | ページ表示可。再生は広告オーバーレイのため未確認 |
-| TVer | https://tver.jp/ | 不要 | あり | ページ表示可、トップの動画は再生。番組の DRM 再生は不可 (下記) |
-| ABEMA | https://abema.tv/ | 不要 | あり | ページ表示可、初回アンケートあり。DRM 再生は不可 (下記) |
+| Rチャンネル | https://channel.rakuten.co.jp/ | 不要 | なし | ページ表示可。「視聴する」でプレイヤーは読み込み中のまま video 要素ができない (UA偽装あり/なしで同じ)。再生不可 |
+| TVer | https://tver.jp/ | 不要 | あり | ページ表示可。エピソードページで「互換性のあるソースが見つかりませんでした」。番組の DRM 再生は不可 (下記) |
+| ABEMA | https://abema.tv/ | 不要 | あり | ページ表示可。プレイヤーは readyState 0 のまま、play() は AbortError。DRM 再生は不可 (下記) |
 | YouTube Live | https://www.youtube.com/feed/live | 不要 | なし | 再生可 (映像+音声)。`/feed/live` は空の応答 (サーバ側) |
-| NHK ONE | https://www.web.nhk/tv/g1 | 不要 | あり | ページ表示可。DRM のため再生不可 (下記) |
+| NHK ONE | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | ページ表示可。アカウント登録モーダルが出る。Windows UA では「このブラウザでは再生できません」は出なくなったが、DRM のため再生不可 (下記) |
 | TBS FREE | https://cu.tbs.co.jp/ | 不要 | なし (VOD) | ページ表示可 (見逃し配信カタログ) |
 | ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | ページ表示可 |
-| Twitch | https://www.twitch.tv/ | 不要 | なし | ページ表示可。動画はエラー #4000 (H.264 なし、下記) |
+| Twitch | https://www.twitch.tv/ | 不要 | なし | ページ表示可。動画はエラー #4000 (H.264 なし、下記)。UA偽装でも変わらず |
 
+- **サイトごとの User-Agent 偽装** (`channels.toml` の `[[web]]` の
+  `user_agent`)。`windows-chrome` はこのエンジンの UA (実測:
+  `Mozilla/5.0 (X11; Linux x86_64) ... Chrome/158.0.0.0 ...`) の
+  プラットフォーム部分だけを Windows 11 + Chrome に置き換えたものを
+  送る (リクエスト単位の `User-Agent` ヘッダ上書き。
+  `navigator.userAgent` は変わらない)。フル文字列のリテラル指定も可。
+  既定は偽装なし。2026-12-15 に繋がらなかった 5 サイトで再確認した
+  が、UA 偽装で直ったサイトはなかった (原因は DRM / H.264 不足で、
+  UA ブロックではない)。NHK ONE だけ `windows-chrome` を残してある
+  (「このブラウザでは再生できません」が表示されなくなったため。
+  ただしアカウント登録モーダルと DRM が残り、再生は不可)。
+  偽装が実際に送られていることは httpbin.org/user-agent で確認済み。
 - **DRM (Widevine) はこのビルドでは使えない** (2026-12-15 に確認)。
   CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
   libcef.so に無い)、cef-rs に CDM 登録 API も無い。プロファイル下に
   CDM コンポーネントを手で置いても、起動時にコンポーネントアップデータ
   が削除する。実 Chrome では同じ CDM ファイルで EME が解決することを
   確認済みなので、問題は CEF 側の登録経路の欠如。TVer / ABEMA /
-  NHK ONE の DRM 保護ストリームは再生できない (NHK ONE は
-  「このブラウザでは再生できません」と表示される)。
+  NHK ONE の DRM 保護ストリームは再生できない
+  (`requestMediaKeySystemAccess('com.widevine.alpha')` は
+  NotSupportedError)。
 - **この CEF ビルドには H.264/AAC が無い** (プロプライエタリコーデック
   なし。`canPlayType` で H.264 は空、MSE H.264 は false。VP9/VP8/AV1 は
   可)。YouTube は VP9/AV1 で再生できるが、H.264 限定の配信
@@ -168,7 +181,8 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
 - `src/app.rs` — eframe UI: チャンネル一覧、映像、番組情報、ロック状態、再生/停止、音声モード、Web チャンネル。
 - `src/web.rs` — CEF (Chromium Embedded Framework) の Web ブラウザ。
   オフスクリーン描画で BGRA フレームを受け取り、音声は PCM で cpal へ。
-  入力転送 (マウス/キーボード)、Widevine CDM の読み込みもここで行う。
+  入力転送 (マウス/キーボード)、Widevine CDM の読み込み、サイトごとの
+  User-Agent 偽装 (リクエスト単位のヘッダ上書き) もここで行う。
 - `src/audio.rs` — cpal 音声出力 (失敗時は映像のみで続行)。音声モード
   (主音声/副音声/ステレオ) のチャンネル振り分けもここで行う。
 - `scripts/rx1seg_live.py` — 旧ライブ用フローグラフ (Python)。現在は既定の

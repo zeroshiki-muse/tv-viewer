@@ -62,6 +62,15 @@ freq_mhz = 557.142857
 # TVer / ABEMA / NHK ONE use Widevine DRM (needs Chrome's Widevine CDM;
 # see README). TBS FREE is catch-up/VOD, not a 24h live stream — TBS
 # live is on TVer's real-time streaming instead.
+# Per-site User-Agent spoofing (optional `user_agent` per [[web]]):
+# "windows-chrome" sends this engine's UA with the platform token
+# swapped to Windows 11 + Chrome (some sites reject Linux/Chrome UAs);
+# a full "Mozilla/5.0 ..." string is used as-is. Absent = no spoofing.
+# Verified 2026-12-15: spoofing changed nothing for Rチャンネル / TVer /
+# ABEMA / Twitch (their failures are DRM or missing H.264, not UA
+# blocks), so only NHK ONE keeps it — its "このブラウザでは再生できま
+# せん" message disappeared with the Windows UA (weak evidence; the
+# account modal and the missing Widevine CDM still block playback).
 [[web]]
 id = "rchannel"
 name = "Rチャンネル"
@@ -86,6 +95,7 @@ url = "https://www.youtube.com/feed/live"
 id = "nhkone"
 name = "NHK ONE"
 url = "https://www.web.nhk/tv/g1"
+user_agent = "windows-chrome"
 
 [[web]]
 id = "tbsfree"

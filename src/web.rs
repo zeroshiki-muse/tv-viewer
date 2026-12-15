@@ -48,6 +48,51 @@ pub const EVENTFLAG_COMMAND_DOWN: u32 = 1 << 7;
 /// Set once the CEF context is initialized (browser process).
 static CEF_READY: AtomicBool = AtomicBool::new(false);
 
+/// Platform token CEF puts in its default User-Agent on Linux
+/// (measured 2026-12-15 via httpbin.org/user-agent: this build sends
+/// "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like
+/// Gecko) Chrome/158.0.0.0 Safari/537.36").
+pub const LINUX_PLATFORM_TOKEN: &str = "(X11; Linux x86_64)";
+/// Platform token of a Windows 11 + Chrome browser.
+pub const WINDOWS_PLATFORM_TOKEN: &str = "(Windows NT 10.0; Win64; x64)";
+
+/// Preset name for the Windows-Chrome UA (see resolve_user_agent).
+pub const UA_PRESET_WINDOWS_CHROME: &str = "windows-chrome";
+
+/// Resolve a per-site User-Agent spec (channels.toml `user_agent`) to the
+/// UA string to send, given the UA CEF would send by default
+/// (`default_ua`, read from the request itself). Returns None when no
+/// spoofing should happen (spec invalid, or the preset cannot be derived
+/// from the default UA). The UA string is never invented: the preset only
+/// swaps the platform token of the engine's own UA (so the Chrome version
+/// stays the engine's real one), and a literal must be a full
+/// "Mozilla/5.0 ..." string.
+///
+/// Note: this only rewrites the User-Agent *header* of outgoing
+/// requests. `navigator.userAgent` in JavaScript still reports CEF's
+/// default UA (changing that per-site would need the global
+/// CefSettings.user_agent, which would apply to every site).
+pub fn resolve_user_agent(spec: &str, default_ua: &str) -> Option<String> {
+    if spec == UA_PRESET_WINDOWS_CHROME {
+        if default_ua.contains(LINUX_PLATFORM_TOKEN) {
+            Some(default_ua.replacen(LINUX_PLATFORM_TOKEN, WINDOWS_PLATFORM_TOKEN, 1))
+        } else {
+            log::warn!(
+                "cannot derive windows-chrome UA: default UA has no Linux platform token: {default_ua}"
+            );
+            None
+        }
+    } else if spec.starts_with("Mozilla/5.0")
+        && !spec.contains(['\r', '\n'])
+        && spec.len() < 512
+    {
+        Some(spec.to_string())
+    } else {
+        log::warn!("ignoring invalid user_agent spec: {spec:?}");
+        None
+    }
+}
+
 /// If this process is a CEF helper (renderer, GPU, utility, ...), run it
 /// and exit; returns true. Browser process: returns false.
 /// Must run before anything else in main().
@@ -237,6 +282,10 @@ pub struct WebBrowser {
     status: Arc<Mutex<String>>,
     loading: Arc<Mutex<bool>>,
     audio_packets: Arc<Mutex<u64>>,
+    /// Per-site User-Agent spec (channels.toml `user_agent`; None = no
+    /// spoofing). Shared with the request handler (CEF IO thread); the
+    /// app sets it on every web-channel switch, before load_url().
+    ua_spec: Arc<Mutex<Option<String>>>,
 }
 
 impl WebBrowser {
@@ -271,7 +320,11 @@ impl WebBrowser {
             status: status.clone(),
             loading: loading.clone(),
         });
-        let mut client = ClientBuilder::build(render, audio, load);
+        let ua_spec = Arc::new(Mutex::new(None::<String>));
+        let request = RequestHandlerBuilder::build(WebRequestHandler {
+            ua_spec: ua_spec.clone(),
+        });
+        let mut client = ClientBuilder::build(render, audio, load, request);
         let window_info = WindowInfo {
             windowless_rendering_enabled: 1,
             ..Default::default()
@@ -301,6 +354,7 @@ impl WebBrowser {
             status,
             loading,
             audio_packets: packets,
+            ua_spec,
         })
     }
 
@@ -309,6 +363,15 @@ impl WebBrowser {
         if let Some(frame) = self.browser.main_frame() {
             frame.load_url(Some(&url.into()));
         }
+    }
+
+    /// Set the per-site User-Agent spec for subsequent navigations
+    /// (channels.toml `user_agent`; None = no spoofing). Applies to every
+    /// request the browser makes afterwards (main frame and subresources).
+    /// Call before load_url() when switching channels.
+    pub fn set_user_agent(&self, spec: Option<&str>) {
+        *self.ua_spec.lock().unwrap() = spec.map(|s| s.to_string());
+        log::info!("web user-agent spec -> {:?}", spec);
     }
 
     /// Resize the view (CEF repaints at the new size). Called when the
@@ -735,11 +798,107 @@ impl LoadHandlerBuilder {
     }
 }
 
+/// Per-site User-Agent spoofing, request by request.
+///
+/// CEF has no per-browser UA setting (CefSettings.user_agent is global),
+/// so the UA is rewritten here, in `on_before_resource_load`, for every
+/// request the browser makes while a spoofed channel is active (main
+/// frame and subresources alike). The spec comes from
+/// `WebBrowser::set_user_agent` (channels.toml `user_agent`); None means
+/// the request passes through untouched. Runs on CEF's IO thread.
+///
+/// IMPORTANT: `on_before_resource_load` must return RV_CONTINUE
+/// (`ReturnValue::CONTINUE`) — its Default is RV_CANCEL, which would
+/// cancel every request.
+#[derive(Clone)]
+pub(crate) struct WebRequestHandler {
+    ua_spec: Arc<Mutex<Option<String>>>,
+}
+
+wrap_request_handler! {
+    pub(crate) struct RequestHandlerBuilder {
+        handler: WebRequestHandler,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(ResourceRequestHandlerBuilder::build(
+                WebResourceRequestHandler {
+                    ua_spec: self.handler.ua_spec.clone(),
+                },
+            ))
+        }
+    }
+}
+
+impl RequestHandlerBuilder {
+    pub fn build(handler: WebRequestHandler) -> RequestHandler {
+        Self::new(handler)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct WebResourceRequestHandler {
+    ua_spec: Arc<Mutex<Option<String>>>,
+}
+
+wrap_resource_request_handler! {
+    pub(crate) struct ResourceRequestHandlerBuilder {
+        handler: WebResourceRequestHandler,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            if let Some(spec) = self.handler.ua_spec.lock().unwrap().clone() {
+                if let Some(req) = request {
+                    // The request already carries CEF's default UA; the
+                    // preset derives the spoof UA from it (real engine
+                    // version), a literal is used as-is.
+                    let default_ua = {
+                        let uf = req.header_by_name(Some(&CefString::from("User-Agent")));
+                        CefString::from(&uf).to_string()
+                    };
+                    if let Some(ua) = resolve_user_agent(&spec, &default_ua) {
+                        req.set_header_by_name(
+                            Some(&CefString::from("User-Agent")),
+                            Some(&CefString::from(ua.as_str())),
+                            1,
+                        );
+                    }
+                }
+            }
+            ReturnValue::CONTINUE
+        }
+    }
+}
+
+impl ResourceRequestHandlerBuilder {
+    pub fn build(handler: WebResourceRequestHandler) -> ResourceRequestHandler {
+        Self::new(handler)
+    }
+}
+
 wrap_client! {
     pub(crate) struct ClientBuilder {
         render_handler: RenderHandler,
         audio_handler: AudioHandler,
         load_handler: LoadHandler,
+        request_handler: RequestHandler,
     }
 
     impl Client {
@@ -754,6 +913,10 @@ wrap_client! {
         fn load_handler(&self) -> Option<cef::LoadHandler> {
             Some(self.load_handler.clone())
         }
+
+        fn request_handler(&self) -> Option<cef::RequestHandler> {
+            Some(self.request_handler.clone())
+        }
     }
 }
 
@@ -762,8 +925,9 @@ impl ClientBuilder {
         render_handler: RenderHandler,
         audio_handler: AudioHandler,
         load_handler: LoadHandler,
+        request_handler: RequestHandler,
     ) -> Client {
-        Self::new(render_handler, audio_handler, load_handler)
+        Self::new(render_handler, audio_handler, load_handler, request_handler)
     }
 }
 
@@ -848,5 +1012,43 @@ mod tests {
         let m = "{\n  \"name\": \"WidevineCdm\",\n  \"version\": \"4.10.3112.0\",\n  \"manifest_version\": 2\n}";
         assert_eq!(super::parse_manifest_version(m).as_deref(), Some("4.10.3112.0"));
         assert_eq!(super::parse_manifest_version("{}"), None);
+    }
+
+    #[test]
+    fn ua_preset_windows_chrome() {
+        // Measured default UA of this CEF build (2026-12-15, httpbin):
+        // Chrome/158.0.0.0. The preset swaps only the platform token, so
+        // the version stays the engine's real one.
+        let def = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+        assert_eq!(
+            super::resolve_user_agent("windows-chrome", def).as_deref(),
+            Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
+        );
+        // No Linux token to swap: no spoofing (never invent a UA).
+        assert_eq!(
+            super::resolve_user_agent(
+                "windows-chrome",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/158.0.0.0 Safari/537.36"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn ua_literal_and_invalid() {
+        let def = "Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36";
+        let lit = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+        assert_eq!(
+            super::resolve_user_agent(lit, def).as_deref(),
+            Some(lit)
+        );
+        // Not a full Mozilla/5.0 UA: rejected.
+        assert_eq!(super::resolve_user_agent("Chrome/158.0.0.0", def), None);
+        assert_eq!(super::resolve_user_agent("", def), None);
+        // CR/LF injection: rejected.
+        assert_eq!(
+            super::resolve_user_agent("Mozilla/5.0\r\nX-Evil: 1", def),
+            None
+        );
     }
 }
