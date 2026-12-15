@@ -2,6 +2,25 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## Chrome バイナリの場所を /opt/google/chrome/chrome に決め打ち (2026-12-15)
+
+### 変更
+- `chrome_binary()` の探索順 (環境変数 → PATH → /opt/...) をやめ、
+  `/opt/google/chrome/chrome` を固定で使う形にした
+  (`TV_VIEWER_CHROME` による上書きだけ残した)。PATH 探索はしない。
+  `/usr/bin/google-chrome` は /etc/alternatives 経由のシンボリックリンク
+  で、PATH 上のスタブにすり替わる恐れがあるため。
+- 場所の根拠: `dpkg -L google-chrome-stable` で確認。パッケージの実ファイル
+  (chrome 311MBバイナリ、google-chrome ランチャ、WidevineCdm/、
+  chrome-sandbox) はすべて `/opt/google/chrome/` 配下にある。
+  selenium-chrome バックエンドは google-chrome-stable パッケージの実 Chrome
+  を使う。
+- `resolve_chrome_binary()` を環境変数のみの純粋関数にし、決め打ちの
+  テスト (`chrome_binary_is_hardcoded`、`chrome_binary_hardcoded_live`)
+  を追加。統合テスト `chrome_drm_services` で TVer / ABEMA の再生を再確認。
+- リポジトリ内のマシン固有の記述を整理: ホスト名への言及と個人名
+  を汎用的な表現に置き換えた。
+
 ## DRM サービスを実 Chrome (Selenium) で再生 (2026-12-15)
 
 ### 変更
@@ -29,8 +48,7 @@
 - selenium-chrome バックエンドは x86_64 Linux でのみ動作する (Google
   Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、ARM64
   の公式ビルドはない。ARM では Chromium はあるが実 Chrome はない)。
-  ARM 機等では CEF バックエンドがフォールバックになる。ubuntu-sub は
-  x86_64 なので動作する。
+  ARM 機等では CEF バックエンドがフォールバックになる。
 - 統合テスト `chrome_drm_services` (ignore 付き。
   `xvfb-run -a cargo test --release -- --ignored chrome_drm` で実行)。
   サイトごとの再生手順を内包: TVer は最初のエピソードリンクへ遷移、
@@ -56,7 +74,7 @@
   currentTime 3.15→6.17→9.18 と進む。トップページのライブ配信も再生
   される (blob、paused=false)。
 - NHK ONE: EME は解決するが、ログインなしでは `<video>` なし。
-  「ご利用にあたって」の確認 + ログインが必要。ログインは Kimura の作業。
+  「ご利用にあたって」の確認 + ログインが必要。ログインは利用者の作業。
 - Xvfb GUI スモークテスト: TVer で Chrome 別ウィンドウが開く (タイトル
   「TVer - 無料で動画見放題 - Google Chrome」)。TVer→ABEMA は Chrome
   を使い回す。ABEMA→YouTube Live (CEF) で Chrome + chromedriver が終了

@@ -18,7 +18,7 @@ NHK ONE、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で見られ
   ARM64 の公式ビルドなし。ARM では Chromium はあるが実 Chrome はない)
   ので、selenium-chrome バックエンドは x86_64 Linux でのみ動作する。
   ARM 機等では使えず、CEF バックエンドがフォールバックになる。
-  ubuntu-sub は x86_64 なので動作する。
+  実行環境が x86_64 であれば動作する。
 - Rust 1.100.1 (`~/.cargo/bin/cargo`)
 - 受信には gr-isdbt-jp の C++ スタンドアロン `rx1seg` を使う (Python は不要)。
   `rx1seg` は次の順に探す:
@@ -138,7 +138,7 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
 | TVer | https://tver.jp/ | 不要 | あり | selenium-chrome バックエンドで再生可。EME 解決。エピソードページで本編の DRM 動画が再生される (blob, 1280x720, currentTime が進む。15 秒のプリロール広告の後に本編)。CEF では再生不可 (下記) |
 | ABEMA | https://abema.tv/ | 不要 | あり | selenium-chrome バックエンドで再生可。EME 解決。トップページのライブ配信と、エピソードページ (無料視聴アンケート: 年齢・性別に回答後) の本編が再生される (blob, 1920x1080, currentTime が進む)。CEF では再生不可 (下記) |
 | YouTube Live | https://www.youtube.com/feed/live | 不要 | なし | 再生可 (映像+音声)。`/feed/live` は空の応答 (サーバ側) |
-| NHK ONE | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。EME は解決するが、ログインなしでは動画なし。「ご利用にあたって」の確認 + ログインが必要 (Kimura の作業)。CEF では再生不可 (下記) |
+| NHK ONE | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。EME は解決するが、ログインなしでは動画なし。「ご利用にあたって」の確認 + ログインが必要 (利用者の作業)。CEF では再生不可 (下記) |
 | TBS FREE | https://cu.tbs.co.jp/ | 不要 | なし (VOD) | ページ表示可 (見逃し配信カタログ) |
 | ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | ページ表示可 |
 | Twitch | https://www.twitch.tv/ | 不要 | なし | ページ表示可。動画はエラー #4000 (H.264 なし、下記)。UA偽装でも変わらず |
@@ -184,7 +184,7 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   Google Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、
   ARM64 の公式ビルドはない (ARM では Chromium はあるが実 Chrome はない)。
   そのため ARM 機等ではこのバックエンドは使えず、CEF バックエンドが
-  フォールバックになる。ubuntu-sub は x86_64 なので動作する。
+  フォールバックになる。実行環境が x86_64 であれば動作する。
 - **chromedriver は公式のものを `~/.local/bin` に置くこと**。
   Ubuntu 26.04 の `/usr/bin/chromedriver` は Chromium snap を呼び出す
   シェルスクリプトで、snap のサンドボックス内からは実 Chrome が見えず
@@ -198,6 +198,12 @@ Web ページをタイル内に表示し、マウス/キーボード操作もペ
   (入手例: `curl -sL -o /tmp/cd.zip
   https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
   && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)
+- **Chrome 本体の場所は `/opt/google/chrome/chrome` に決め打ち**。
+  (`TV_VIEWER_CHROME` で上書き可。PATH 探索はしない。)
+  実 Chrome は google-chrome-stable パッケージのもので、場所は
+  `dpkg -L google-chrome-stable` で確認できる
+  (パッケージの実ファイルはすべて `/opt/google/chrome/` 配下。
+  `/usr/bin/google-chrome` は /etc/alternatives 経由のシンボリックリンク)。
 - **DRM (Widevine) は CEF では使えないが、実 Chrome では再生できる**。
   CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
   libcef.so に無い)、cef-rs に CDM 登録 API も無い。プロファイル下に

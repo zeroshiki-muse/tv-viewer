@@ -35,7 +35,7 @@
 //! build; ARM machines have Chromium but not real Chrome). The
 //! selenium-chrome backend therefore works on x86_64 Linux only; on
 //! ARM and other architectures it is unavailable and the CEF backend
-//! is the fallback. ubuntu-sub is x86_64, so it works there.
+//! is the fallback.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -57,28 +57,35 @@ pub fn chrome_profile_dir() -> PathBuf {
     std::env::temp_dir().join("tv-viewer-chrome")
 }
 
-/// Find a program in PATH (env override wins). Returns the path to use
-/// with Command (the bare name is fine: execvp does the PATH lookup).
-fn find_program(env_var: &str, name: &str) -> Option<String> {
-    if let Ok(p) = std::env::var(env_var) {
-        if !p.is_empty() {
-            return Some(p);
-        }
-    }
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let p = dir.join(name);
-        if p.is_file() {
-            return Some(p.to_string_lossy().into_owned());
-        }
-    }
-    None
+/// Real Chrome binary of the google-chrome-stable package.
+const GOOGLE_CHROME_BIN: &str = "/opt/google/chrome/chrome";
+
+/// Path to the google-chrome binary.
+///
+/// Hardcoded to the real Chrome of the google-chrome-stable package:
+/// `/opt/google/chrome/chrome`. The `TV_VIEWER_CHROME` environment
+/// variable may still override it. There is deliberately no PATH
+/// lookup: `/usr/bin/google-chrome` is only a symlink chain through
+/// /etc/alternatives and `/usr/bin/google-chrome-stable`, and a PATH
+/// lookup can be shadowed by a stub (the /usr/bin/chromedriver
+/// Chromium-snap stub is the precedent). The location was confirmed
+/// with `dpkg -L google-chrome-stable`: the package's real files
+/// (chrome binary, launcher, WidevineCdm) all live under
+/// `/opt/google/chrome/`.
+pub fn chrome_binary() -> Option<String> {
+    resolve_chrome_binary(std::env::var("TV_VIEWER_CHROME").ok().as_deref())
 }
 
-/// Path to the google-chrome binary (`TV_VIEWER_CHROME` wins, else PATH).
-pub fn chrome_binary() -> Option<String> {
-    find_program("TV_VIEWER_CHROME", "google-chrome")
-        .or_else(|| find_program("TV_VIEWER_CHROME", "google-chrome-stable"))
+/// Pure search logic for [`chrome_binary`], factored out for testing
+/// (the live function only reads the env override and forwards it).
+fn resolve_chrome_binary(env_override: Option<&str>) -> Option<String> {
+    if let Some(p) = env_override.filter(|p| !p.is_empty()) {
+        return Some(p.to_string());
+    }
+    if Path::new(GOOGLE_CHROME_BIN).is_file() {
+        return Some(GOOGLE_CHROME_BIN.to_string());
+    }
+    None
 }
 
 /// Path to chromedriver (`TV_VIEWER_CHROMEDRIVER` wins, then
@@ -633,6 +640,37 @@ mod tests {
         assert_eq!(resolved.as_deref(), Some(crate::web::IPHONE_SAFARI_UA));
     }
 
+    #[test]
+    fn chrome_binary_is_hardcoded() {
+        // Env override wins over the hardcoded path.
+        assert_eq!(
+            resolve_chrome_binary(Some("/custom/chrome")),
+            Some("/custom/chrome".to_string())
+        );
+        // An empty env override is ignored; the hardcoded path is
+        // used when installed, None otherwise.
+        let expected = if Path::new(GOOGLE_CHROME_BIN).is_file() {
+            Some(GOOGLE_CHROME_BIN.to_string())
+        } else {
+            None
+        };
+        assert_eq!(resolve_chrome_binary(None), expected);
+        assert_eq!(resolve_chrome_binary(Some("")), expected);
+    }
+
+    #[test]
+    fn chrome_binary_hardcoded_live() {
+        // On this machine the real Chrome lives in /opt/google/chrome.
+        // Skipped (no assertion) where that install is absent.
+        if !Path::new(GOOGLE_CHROME_BIN).is_file() {
+            return;
+        }
+        assert_eq!(
+            resolve_chrome_binary(None).as_deref(),
+            Some(GOOGLE_CHROME_BIN)
+        );
+    }
+
     // NOTE: sync scripts run as a function body under WebDriver, so a
     // value must be returned with an explicit `return` — a bare IIFE
     // expression evaluates to undefined (null). Async scripts instead
@@ -853,7 +891,7 @@ mod tests {
             );
             if w.id == "nhkone" {
                 // Login-walled: no <video> without login + ご利用意向の
-                // 確認. Report the page state; playback is Kimura's job.
+                // 確認. Report the page state; playback is the user's job.
                 let v = backend
                     .eval(VIDEO_JS, Duration::from_secs(30))
                     .expect("video eval failed");
