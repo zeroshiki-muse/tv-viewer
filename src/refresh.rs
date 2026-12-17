@@ -305,6 +305,9 @@ fn wikipedia_response_is_anime(v: &serde_json::Value) -> bool {
 /// Fetch one Wikipedia title's wikitext and report whether it has
 /// an anime infobox. Returns false on a missing page, a network
 /// error, or an unparsable response (the channel stays 総合).
+/// Redirects are followed (`redirects=1`): some titles are redirects
+/// to the real article (e.g. ちいかわ -> ちいかわ なんか小さくて
+/// かわいいやつ), and the redirect page itself has no infobox.
 fn wikipedia_page_is_anime(title: &str) -> bool {
     let resp = match ureq::get(WIKIPEDIA_API)
         .header("User-Agent", WIKIPEDIA_UA)
@@ -313,6 +316,7 @@ fn wikipedia_page_is_anime(title: &str) -> bool {
         .query("rvprop", "content")
         .query("rvslots", "main")
         .query("format", "json")
+        .query("redirects", "1")
         .query("titles", title)
         .call()
     {
@@ -634,6 +638,19 @@ mod tests {
             } } }
         });
         assert!(!wikipedia_response_is_anime(&plain));
+        // A redirect response (redirects=1): the page is the target,
+        // which has the infobox.
+        let redirect = serde_json::json!({
+            "query": {
+                "redirects": [{ "from": "ちいかわ", "to": "ちいかわ なんか小さくてかわいいやつ" }],
+                "pages": { "4306877": {
+                    "title": "ちいかわ なんか小さくてかわいいやつ",
+                    "revisions": [{ "slots": { "main": { "*":
+                        "{{Infobox animanga/Header}}\n{{Infobox animanga/TVAnime}}" } } }]
+                } }
+            }
+        });
+        assert!(wikipedia_response_is_anime(&redirect));
     }
 
     #[test]
@@ -642,6 +659,10 @@ mod tests {
         // A known anime title has the infobox, a non-anime does not.
         assert!(is_anime_on_wikipedia("ちびまる子ちゃん"));
         assert!(!is_anime_on_wikipedia("麻雀"));
+        // ちいかわ is a redirect to ちいかわ なんか小さくてかわいいやつ;
+        // the infobox is on the redirect target, so this needs
+        // redirects=1 to pass.
+        assert!(is_anime_on_wikipedia("ちいかわ"));
     }
 
     #[test]

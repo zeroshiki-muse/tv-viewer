@@ -208,6 +208,7 @@ name = "ジャンプフェスタ"
 url = "https://abema.tv/now-on-air/jumpfesta"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "bungosd"
@@ -215,6 +216,7 @@ name = "文豪ストレイドッグス"
 url = "https://abema.tv/now-on-air/bungosd"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "isekai-anime"
@@ -310,6 +312,7 @@ name = "ちびまる子ちゃん"
 url = "https://abema.tv/now-on-air/chibimaruko"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "atashinchi"
@@ -317,6 +320,7 @@ name = "あたしンち"
 url = "https://abema.tv/now-on-air/atashinchi"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "chiikawa"
@@ -347,6 +351,7 @@ name = "名探偵コナン"
 url = "https://abema.tv/now-on-air/conan"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "onepiece"
@@ -354,6 +359,7 @@ name = "ONE PIECE"
 url = "https://abema.tv/now-on-air/onepiece"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "family-anime-1"
@@ -448,6 +454,7 @@ name = "韓国ラブコメディ"
 url = "https://abema.tv/now-on-air/asia-love-comedy"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "asia-loveromance"
@@ -455,6 +462,7 @@ name = "韓国ラブロマンス"
 url = "https://abema.tv/now-on-air/asia-loveromance"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "asia-historical"
@@ -502,6 +510,7 @@ name = "麻雀"
 url = "https://abema.tv/now-on-air/mahjong"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ゲーム"
 
 [[web]]
 id = "shogi"
@@ -509,6 +518,7 @@ name = "将棋"
 url = "https://abema.tv/now-on-air/shogi"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ゲーム"
 
 [[web]]
 id = "world-sports"
@@ -516,6 +526,7 @@ name = "SPORTS"
 url = "https://abema.tv/now-on-air/world-sports"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "スポーツ"
 
 [[web]]
 id = "fighting-sports"
@@ -523,6 +534,7 @@ name = "格闘"
 url = "https://abema.tv/now-on-air/fighting-sports"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "スポーツ"
 
 [[web]]
 id = "njpw"
@@ -530,6 +542,7 @@ name = "新日本プロレス"
 url = "https://abema.tv/now-on-air/njpw"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "スポーツ"
 
 [[web]]
 id = "hiphop"
@@ -537,6 +550,7 @@ name = "HIPHOP"
 url = "https://abema.tv/now-on-air/hiphop"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "音楽"
 
 [[web]]
 id = "fishing"
@@ -544,6 +558,7 @@ name = "釣り"
 url = "https://abema.tv/now-on-air/fishing"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "スポーツ"
 
 [[web]]
 id = "commercial"
@@ -558,6 +573,7 @@ name = "競輪・オートレース"
 url = "https://abema.tv/now-on-air/keirin-auto"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "スポーツ"
 
 # END ABEMA
 
