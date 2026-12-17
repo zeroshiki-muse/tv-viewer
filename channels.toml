@@ -104,6 +104,380 @@ backend = "selenium-chrome"
 
 # BEGIN RCHANNEL-TV (auto-updated by チャンネル更新)
 
+# Rチャンネル TV all-ages channels, from the backend API
+# the TV page itself loads. Genre from the API genreId.
+
+[[web]]
+id = "rchannel-47"
+name = "日テレNEWS"
+url = "https://channel.rakuten.co.jp/tv?channel=47"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-108"
+name = "FNNプライムオンライン"
+url = "https://channel.rakuten.co.jp/tv?channel=108"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-115"
+name = "MBSニュース"
+url = "https://channel.rakuten.co.jp/tv?channel=115"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-45"
+name = "ウェザーニュースLiVE"
+url = "https://channel.rakuten.co.jp/tv?channel=45"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-92"
+name = "TOKYO MX チャンネル"
+url = "https://channel.rakuten.co.jp/tv?channel=92"
+backend = "selenium-chrome"
+genre = "情報／ワイドショー"
+
+[[web]]
+id = "rchannel-56"
+name = "共同通信News"
+url = "https://channel.rakuten.co.jp/tv?channel=56"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-101"
+name = "日テレNEWSセレクト グルメや生活情報、ニュース解説満載！"
+url = "https://channel.rakuten.co.jp/tv?channel=101"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-54"
+name = "オリコンニュース"
+url = "https://channel.rakuten.co.jp/tv?channel=54"
+backend = "selenium-chrome"
+genre = "情報／ワイドショー"
+
+[[web]]
+id = "rchannel-103"
+name = "NewsWorld"
+url = "https://channel.rakuten.co.jp/tv?channel=103"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-70"
+name = "[英語]ﾌﾞﾙｰﾑﾊﾞｰｸﾞTV＋"
+url = "https://channel.rakuten.co.jp/tv?channel=70"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-90"
+name = "[英語]ユーロニュース"
+url = "https://channel.rakuten.co.jp/tv?channel=90"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-120"
+name = "[英語]Reuters 60"
+url = "https://channel.rakuten.co.jp/tv?channel=120"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "rchannel-140"
+name = "ふるさとチャンネル"
+url = "https://channel.rakuten.co.jp/tv?channel=140"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-102"
+name = "QVC"
+url = "https://channel.rakuten.co.jp/tv?channel=102"
+backend = "selenium-chrome"
+genre = "情報／ワイドショー"
+
+[[web]]
+id = "rchannel-112"
+name = "GSTV（宝石専門ch）"
+url = "https://channel.rakuten.co.jp/tv?channel=112"
+backend = "selenium-chrome"
+genre = "情報／ワイドショー"
+
+[[web]]
+id = "rchannel-89"
+name = "TOP BARÇA"
+url = "https://channel.rakuten.co.jp/tv?channel=89"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-63"
+name = "パ・リーグSpecial"
+url = "https://channel.rakuten.co.jp/tv?channel=63"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-75"
+name = "ゴルフ"
+url = "https://channel.rakuten.co.jp/tv?channel=75"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-97"
+name = "日ﾃﾚﾌﾟﾛﾚｽ ｱｰｶｲ部"
+url = "https://channel.rakuten.co.jp/tv?channel=97"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-129"
+name = "スカイA　サプリ"
+url = "https://channel.rakuten.co.jp/tv?channel=129"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-132"
+name = "GAORA ZERO"
+url = "https://channel.rakuten.co.jp/tv?channel=132"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-64"
+name = "FUEL TV"
+url = "https://channel.rakuten.co.jp/tv?channel=64"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
+[[web]]
+id = "rchannel-52"
+name = "アニメ"
+url = "https://channel.rakuten.co.jp/tv?channel=52"
+backend = "selenium-chrome"
+genre = "アニメ"
+
+[[web]]
+id = "rchannel-58"
+name = "昭和アニメ"
+url = "https://channel.rakuten.co.jp/tv?channel=58"
+backend = "selenium-chrome"
+genre = "アニメ"
+
+[[web]]
+id = "rchannel-73"
+name = "手塚プロダクションTV"
+url = "https://channel.rakuten.co.jp/tv?channel=73"
+backend = "selenium-chrome"
+genre = "アニメ"
+
+[[web]]
+id = "rchannel-69"
+name = "タツノコプロ"
+url = "https://channel.rakuten.co.jp/tv?channel=69"
+backend = "selenium-chrome"
+genre = "アニメ"
+
+[[web]]
+id = "rchannel-53"
+name = "ファミリーアニメ"
+url = "https://channel.rakuten.co.jp/tv?channel=53"
+backend = "selenium-chrome"
+genre = "アニメ"
+
+[[web]]
+id = "rchannel-99"
+name = "赤塚不二夫TV"
+url = "https://channel.rakuten.co.jp/tv?channel=99"
+backend = "selenium-chrome"
+genre = "アニメ"
+
+[[web]]
+id = "rchannel-128"
+name = "キッズ"
+url = "https://channel.rakuten.co.jp/tv?channel=128"
+backend = "selenium-chrome"
+genre = "キッズ"
+
+[[web]]
+id = "rchannel-57"
+name = "アジアドラマ"
+url = "https://channel.rakuten.co.jp/tv?channel=57"
+backend = "selenium-chrome"
+genre = "ドラマ"
+
+[[web]]
+id = "rchannel-94"
+name = "NEW KPOP"
+url = "https://channel.rakuten.co.jp/tv?channel=94"
+backend = "selenium-chrome"
+genre = "バラエティ"
+
+[[web]]
+id = "rchannel-62"
+name = "映画＆ドラマ１"
+url = "https://channel.rakuten.co.jp/tv?channel=62"
+backend = "selenium-chrome"
+genre = "映画"
+
+[[web]]
+id = "rchannel-60"
+name = "映画＆ドラマ２"
+url = "https://channel.rakuten.co.jp/tv?channel=60"
+backend = "selenium-chrome"
+genre = "映画"
+
+[[web]]
+id = "rchannel-138"
+name = "ムビドラTV"
+url = "https://channel.rakuten.co.jp/tv?channel=138"
+backend = "selenium-chrome"
+genre = "映画"
+
+[[web]]
+id = "rchannel-131"
+name = "HISTORY"
+url = "https://channel.rakuten.co.jp/tv?channel=131"
+backend = "selenium-chrome"
+genre = "ドキュメンタリー／教養"
+
+[[web]]
+id = "rchannel-126"
+name = "ミリタリー＆テクノロジー"
+url = "https://channel.rakuten.co.jp/tv?channel=126"
+backend = "selenium-chrome"
+genre = "ドキュメンタリー／教養"
+
+[[web]]
+id = "rchannel-135"
+name = "鉄道・旅"
+url = "https://channel.rakuten.co.jp/tv?channel=135"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-141"
+name = "九州・沖縄　街ネタ"
+url = "https://channel.rakuten.co.jp/tv?channel=141"
+backend = "selenium-chrome"
+genre = "情報／ワイドショー"
+
+[[web]]
+id = "rchannel-142"
+name = "北海道・東北 街ネタ"
+url = "https://channel.rakuten.co.jp/tv?channel=142"
+backend = "selenium-chrome"
+genre = "情報／ワイドショー"
+
+[[web]]
+id = "rchannel-137"
+name = "ワンニャンチャンネル"
+url = "https://channel.rakuten.co.jp/tv?channel=137"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-113"
+name = "ぷれいば！ ～ゲーム専門チャンネル～"
+url = "https://channel.rakuten.co.jp/tv?channel=113"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-136"
+name = "釣り"
+url = "https://channel.rakuten.co.jp/tv?channel=136"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-133"
+name = "囲碁・将棋ライト"
+url = "https://channel.rakuten.co.jp/tv?channel=133"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-36"
+name = "将棋"
+url = "https://channel.rakuten.co.jp/tv?channel=36"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-139"
+name = "麻雀"
+url = "https://channel.rakuten.co.jp/tv?channel=139"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-134"
+name = "パチンコ・パチスロ"
+url = "https://channel.rakuten.co.jp/tv?channel=134"
+backend = "selenium-chrome"
+genre = "趣味／教育"
+
+[[web]]
+id = "rchannel-130"
+name = "エンタメ～テレDEEP"
+url = "https://channel.rakuten.co.jp/tv?channel=130"
+backend = "selenium-chrome"
+genre = "バラエティ"
+
+[[web]]
+id = "rchannel-104"
+name = "that’s 70s"
+url = "https://channel.rakuten.co.jp/tv?channel=104"
+backend = "selenium-chrome"
+genre = "音楽"
+
+[[web]]
+id = "rchannel-105"
+name = "that’s 80s"
+url = "https://channel.rakuten.co.jp/tv?channel=105"
+backend = "selenium-chrome"
+genre = "音楽"
+
+[[web]]
+id = "rchannel-106"
+name = "that’s 90s00s"
+url = "https://channel.rakuten.co.jp/tv?channel=106"
+backend = "selenium-chrome"
+genre = "音楽"
+
+[[web]]
+id = "rchannel-107"
+name = "that’s Rock"
+url = "https://channel.rakuten.co.jp/tv?channel=107"
+backend = "selenium-chrome"
+genre = "音楽"
+
+[[web]]
+id = "rchannel-85"
+name = "演歌・歌謡"
+url = "https://channel.rakuten.co.jp/tv?channel=85"
+backend = "selenium-chrome"
+genre = "音楽"
+
+[[web]]
+id = "rchannel-117"
+name = "SPORTS"
+url = "https://channel.rakuten.co.jp/tv?channel=117"
+backend = "selenium-chrome"
+genre = "スポーツ"
+
 # Rチャンネル TV age-restricted channels (genreId 14,
 # その他（年齢制限）, rating R15+), from the backend API
 # the TV page itself loads. Listed only: tv-viewer does
@@ -118,7 +492,7 @@ genre = "年齢制限"
 
 [[web]]
 id = "rchannel-age-124"
-name = "おとなの歓楽街 by MEN'S NECO"
+name = "おとなの歓楽街 by MEN’S NECO"
 url = "https://channel.rakuten.co.jp/tv?channel=124"
 backend = "selenium-chrome"
 genre = "年齢制限"

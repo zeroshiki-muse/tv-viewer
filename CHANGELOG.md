@@ -2,6 +2,43 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## Rチャンネル切替のフリーズ修正 + 全年齢チャンネル追加 (2026-12-17)
+
+- Rチャンネル系に切り替えると Chrome のリモート操作が止まる問題を修正
+  (src/chrome.rs)。原因: ページ load 戦略が normal (全 load イベント
+  待ち) で、Rチャンネルの React アプリ + 動画ストリームは load イベント
+  を 45 秒以上発火させないため、goto() がドライバスレッドを 45 秒
+  タイムアウトいっぱいまで塞ぎ、その間は画面追従もチャンネル切替も
+  止まっていた (実測: tick の空白 46.0 秒)。修正: pageLoadStrategy を
+  eager (DOMContentLoaded) にした。切替は約 2〜3 秒で完了し、追従と次
+  の切替もすぐ動くことを GUI テストで確認 (Rチャンネル 2 秒、
+  日テレNEWSセレクト `?channel=101` へ 3 秒)。README には以前から
+  「load イベントが 45 秒でタイムアウトすることがある」と記録されていた。
+- チャンネル更新で Rチャンネル TV の全年齢チャンネル (53ch) を追加
+  (src/refresh.rs、channels.toml)。TV ページが読み込むバックエンド API
+  (https://backendapi.channel.rakuten.co.jp/platform/content/channels?platform=WEB)
+  から取得し、API の genreId でジャンルを決める (1 ニュース 10ch、
+  2 スポーツ 8ch、3 情報／ワイドショー 6ch、4 ドラマ 1ch、5 音楽 5ch、
+  6 バラエティ 2ch、7 映画 3ch、8 アニメ 6ch、9 ドキュメンタリー／教養
+  2ch、11 趣味／教育 9ch、13 キッズ 1ch; 不明は総合)。エントリは
+  `rchannel-<id>`、URL は各チャンネルの正規リンク
+  `https://channel.rakuten.co.jp/tv?channel=<id>`。年齢制限 5ch
+  (`rchannel-age-<id>`) は変更なし。チャンネル名は API のものを
+  そのまま使う (「日テレNEWSセレクト グルメや生活情報、ニュース解説満載！」
+  のようにタグラインを含む名前が 1 件ある)。テスト
+  `rchannel_genre_mapping`、`rchannel_all_ages_entries_cases` を追加
+  (34 テスト通過)。
+- 上記の実装中に見つかった 2 件の不具合も修正 (src/refresh.rs)。
+  (1) バックエンド API の取得が ureq で失敗した ("failed to parse
+  header value"): プロジェクト User-Agent に非 ASCII (「Rチャンネル」)
+  が含まれていたため、ASCII のみ ("R-channel") にした。
+  (2) 生成した channels.toml がパースできず再読み込みに失敗した:
+  チャンネル名 (rchannel-129「スカイA　サプリ」) に全角スペース
+  U+3000 が含まれ、Rust の Debug 書式 (`{title:?}`) が `\u{3000}` と
+  出力するが、これは TOML では無効なエスケープ。非 ASCII をリテラル
+  で出し、`"`・`\`・制御文字だけを逃がす `toml_str()` を追加し、
+  Rチャンネル entry 名に使うようにした。
+
 ## 4件のフォローアップ: TVer URL切替、総合のみの操作、その他／年齢制限 (2026-12-17)
 
 - TVer を URL で切り替えるようにした (src/refresh.rs、channels.toml)。
