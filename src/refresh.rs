@@ -509,7 +509,12 @@ fn refresh_tver(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
     if names.is_empty() {
         anyhow::bail!("no TVer live channels found");
     }
-    let mut entries = String::new();
+    // Section header comment: the refresh replaces everything
+    // between the BEGIN/END markers, so the comment must be part
+    // of the generated output or it is lost on the first update.
+    let mut entries = String::from(
+        "# TVer live channels. Each entry opens the live index page and\n         # clicks the network tab (click_css); TVer has no stable\n         # per-channel URL (live URLs are per-program and rotate).\n         # The count is not fixed: independent stations may be added later.\n\n",
+    );
     for name in &names {
         let id = tver_id(name);
         let (genre, _) = genre_name(name);
@@ -589,7 +594,11 @@ fn refresh_tbsfree(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)>
     if items.is_empty() {
         anyhow::bail!("no TBS FREE live channels found (.sliderRefocus)");
     }
-    let mut entries = String::new();
+    // Section header comment: see refresh_tver (the refresh
+    // replaces everything between the BEGIN/END markers).
+    let mut entries = String::from(
+        "# TBS FREE live channels. Each entry is one .sliderRefocus tile\n         # (aria-label = channel name, link = the live page).\n\n",
+    );
     let mut names = Vec::new();
     for (name, href) in &items {
         // href is a site-relative path (e.g. /live_event/simul-02).
