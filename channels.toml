@@ -108,10 +108,12 @@ backend = "selenium-chrome"
 # END RCHANNEL-TV
 
 # BEGIN TVER (auto-updated by チャンネル更新)
+
 # TVer live channels. Each entry opens the live index page and
 # clicks the network tab (click_css); TVer has no stable
 # per-channel URL (live URLs are per-program and rotate).
 # The count is not fixed: independent stations may be added later.
+
 [[web]]
 id = "tver-ntv"
 name = "日テレ系"
@@ -151,6 +153,7 @@ url = "https://tver.jp/live/"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
 click_css = "span[aria-label=\"フジ系\"]"
+
 # END TVER
 
 # ABEMA channels (snapshot 2026-12-15, from https://abema.tv/timetable
@@ -370,6 +373,7 @@ name = "ちいかわ"
 url = "https://abema.tv/now-on-air/chiikawa"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "pokemon-1"
@@ -661,14 +665,17 @@ backend = "selenium-chrome"
 user_agent = "windows-chrome"
 
 # BEGIN TBSFREE (auto-updated by チャンネル更新)
+
 # TBS FREE live channels. Each entry is one .sliderRefocus tile
 # (aria-label = channel name, link = the live page).
+
 [[web]]
 id = "tbsfree-simul-02"
 name = "24時間ニュース"
 url = "https://cu.tbs.co.jp/live_event/simul-02"
 backend = "selenium-chrome"
 genre = "ニュース"
+
 # END TBSFREE
 
 [[web]]
