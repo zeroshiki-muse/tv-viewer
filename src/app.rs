@@ -377,9 +377,9 @@ impl ViewerApp {
         // of the (100,100) default. Fired from update() once the tile
         // rect is set (or after a 2s fallback). The hint is only a
         // hint; the X11 follow positions the window reliably.
-        // Channels with no per-channel URL (Rチャンネル TV) also
-        // carry click_css: after the navigation lands, the driver
-        // clicks the channel tile.
+        // Channels with no per-channel URL also carry click_css:
+        // after the navigation lands, the driver clicks the channel
+        // tile. (Currently no channel needs this.)
         self.pending_chrome_navigate = Some((
             channel.url.clone(),
             ua,

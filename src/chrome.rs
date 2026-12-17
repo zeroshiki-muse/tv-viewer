@@ -210,10 +210,17 @@ enum ChromeCmd {
         url: String,
         user_agent: Option<String>,
         /// CSS selector of an element to click after the navigation
-        /// lands (Rチャンネル TV channels have no per-channel URL;
-        /// the app opens the TV page and clicks the channel tile).
-        /// None = plain navigate.
+        /// lands. Channels with no per-channel URL open the list
+        /// page and click the channel tile. None = plain navigate.
+        /// (Currently no channel needs this — TVer and Rチャンネル
+        /// TV both have per-channel URLs — but the mechanism stays
+        /// for future list pages.)
         click_css: Option<String>,
+        /// Install the auto-play + in-window fullscreen script
+        /// (AUTOPLAY_JS) after the navigation lands. True for
+        /// app-initiated channel switches; false for the channel
+        /// refresh and tests, which only fetch data.
+        autoplay: bool,
     },
     Eval {
         script: String,
@@ -324,15 +331,26 @@ impl ChromeBackend {
     /// Navigate the Chrome window to `url` (fire-and-forget; the GUI
     /// polls `state()`). `user_agent` is the resolved UA string to send
     /// (None = Chrome's default). Changing it restarts the session, so
-    /// it only happens on a channel switch.
+    /// it only happens on a channel switch. No auto-play script is
+    /// installed: use `navigate_with_click` for channel switches.
+    /// (Used by the channel refresh and tests, which only fetch data.)
     pub fn navigate(&self, url: &str, user_agent: Option<&str>) {
-        self.navigate_with_click(url, user_agent, None);
+        let cmd = ChromeCmd::Navigate {
+            url: url.to_string(),
+            user_agent: user_agent.map(|s| s.to_string()),
+            click_css: None,
+            autoplay: false,
+        };
+        if self.tx.send(cmd).is_err() {
+            log::warn!("chrome driver thread is gone, cannot navigate to {url}");
+        }
     }
 
     /// Like `navigate`, but after the navigation lands, click the
     /// element matching `click_css` (a WebDriver click, i.e. a trusted
-    /// user gesture). Used for channels with no per-channel URL
-    /// (Rチャンネル TV: open the TV page and click the channel tile).
+    /// user gesture) and install the auto-play + in-window fullscreen
+    /// script (AUTOPLAY_JS). This is the channel-switch path: the
+    /// video starts playing and fills the Chrome window on its own.
     pub fn navigate_with_click(
         &self,
         url: &str,
@@ -343,6 +361,7 @@ impl ChromeBackend {
             url: url.to_string(),
             user_agent: user_agent.map(|s| s.to_string()),
             click_css: click_css.map(|s| s.to_string()),
+            autoplay: true,
         };
         if self.tx.send(cmd).is_err() {
             log::warn!("chrome driver thread is gone, cannot navigate to {url}");
@@ -473,6 +492,176 @@ fn free_port() -> u16 {
         .map(|a| a.port())
         .unwrap_or(9515)
 }
+
+/// Auto-play + in-window fullscreen, injected after a playback
+/// navigation lands (app-initiated channel switches only; the
+/// channel refresh and tests use plain `navigate()` and do not get
+/// it). The script installs a 500 ms poller that:
+/// - finds the main <video> (largest visible one),
+/// - records its first-seen state in `window.__tvAutoplay`
+///   (`found`, `wasPaused`: whether the service auto-plays on its
+///   own, `played`, `fullscreen`),
+/// - if paused, mutes and calls play(); once playing, unmutes,
+/// - once playing, makes the video fill the Chrome window
+///   (position:fixed, 100vw/100vh, object-fit:contain, black
+///   background), clearing any transform/filter/contain on its
+///   ancestors that would make the video fill an ancestor instead
+///   of the viewport (e.g. Twitch's carousel). This is fullscreen
+///   *within the window*: the Chrome window itself stays a normal
+///   window over the egui tile. The Fullscreen API (which would
+///   take over the whole monitor) is deliberately NOT used.
+///   `fullscreen` in the state is the visual rect, not just the
+///   CSS having been applied.
+/// - the poller runs for the page's lifetime (cheap), re-applying
+///   the fill when the page replaces the video or re-applies a
+///   containing transform; play() is called at most once per video
+///   element, so a user pause is never overridden. If the page
+///   pauses a live video during startup (R-channel), the script
+///   resumes it (bounded: 30 s, 3 attempts, only without user
+///   interaction), seeking to the live edge first when the video
+///   is stuck behind it.
+/// Services that already auto-play need no intervention: the
+/// script only calls play() when the video is paused.
+const AUTOPLAY_JS: &str = r#"return (() => {
+  if (window.__tvAutoplayInstalled) return 'already-installed';
+  window.__tvAutoplayInstalled = true;
+  window.__tvAutoplay = {found: false, wasPaused: null, played: false, fullscreen: false};
+  function mainVideo() {
+    const vs = Array.from(document.querySelectorAll('video')).filter(v => {
+      const r = v.getBoundingClientRect();
+      return r.width > 100 && r.height > 100;
+    });
+    if (!vs.length) return null;
+    vs.sort((a, b) => {
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      return (rb.width * rb.height) - (ra.width * ra.height);
+    });
+    return vs[0];
+  }
+  // A transformed / filtered / contained ancestor becomes the
+  // containing block for position:fixed descendants, so the video
+  // would fill that ancestor instead of the viewport (Twitch's
+  // featured carousel item container has transform: matrix(...)).
+  // Neutralise those properties on the ancestors.
+  function clearContainingBlocks(v) {
+    let el = v.parentElement;
+    while (el && el !== document.documentElement) {
+      const cs = getComputedStyle(el);
+      if (cs.transform !== 'none') el.style.setProperty('transform', 'none', 'important');
+      if (cs.filter !== 'none') el.style.setProperty('filter', 'none', 'important');
+      if (cs.perspective !== 'none') el.style.setProperty('perspective', 'none', 'important');
+      if (cs.contain !== 'none') el.style.setProperty('contain', 'none', 'important');
+      if (cs.willChange === 'transform' || cs.willChange === 'filter' || cs.willChange === 'perspective') el.style.setProperty('will-change', 'auto', 'important');
+      el = el.parentElement;
+    }
+  }
+  function fillsWindow(v) {
+    const r = v.getBoundingClientRect();
+    return r.width >= innerWidth - 2 && r.height >= innerHeight - 2;
+  }
+  function fillWindow(v) {
+    const st = v.style;
+    st.setProperty('position', 'fixed', 'important');
+    st.setProperty('left', '0', 'important');
+    st.setProperty('top', '0', 'important');
+    st.setProperty('width', '100vw', 'important');
+    st.setProperty('height', '100vh', 'important');
+    st.setProperty('object-fit', 'contain', 'important');
+    st.setProperty('z-index', '2147483647', 'important');
+    st.setProperty('background', '#000', 'important');
+    document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+    if (document.body) document.body.style.setProperty('overflow', 'hidden', 'important');
+    clearContainingBlocks(v);
+    // `fullscreen` is the visual state (the rect really fills the
+    // window), not just "the CSS was applied".
+    window.__tvAutoplay.fullscreen = fillsWindow(v);
+  }
+  // The video element the script is currently driving. When it
+  // changes (pre-roll ad -> main content, carousel slide, ...),
+  // the new element gets its own play() attempt.
+  let lastVideo = null;
+  let firstPlayedAt = 0;
+  let replays = 0;
+  // Whether the user has interacted with the page (click / key /
+  // touch). A pause after interaction is the user's own pause and
+  // is never resumed; a pause with no interaction is the page's
+  // doing (R-channel pauses a few seconds in) and may be resumed
+  // during startup. (currentTime does not discriminate: a paused
+  // live video sometimes keeps advancing to the live edge and
+  // sometimes freezes, so it cannot tell the two apart.)
+  let userInteracted = false;
+  ['click', 'keydown', 'touchstart', 'pointerdown'].forEach(ev =>
+    document.addEventListener(ev, () => { userInteracted = true; },
+      {capture: true, passive: true}));
+  function playMuted(v) {
+    v.muted = true;
+    let p = null;
+    try { p = v.play(); } catch (e) { window.__tvAutoplay.playErr = e.name; }
+    if (p && p.then) p.then(() => {
+      window.__tvAutoplay.played = true;
+      if (!firstPlayedAt) firstPlayedAt = Date.now();
+      setTimeout(() => { v.muted = false; }, 500);
+    }).catch(e => { window.__tvAutoplay.playErr = e.name; });
+  }
+  function tick() {
+    const v = mainVideo();
+    if (!v) return;
+    if (v !== lastVideo) {
+      lastVideo = v;
+      window.__tvAutoplay.played = false;
+      window.__tvAutoplay.fullscreen = false;
+      firstPlayedAt = 0;
+      replays = 0;
+    }
+    if (!window.__tvAutoplay.found) {
+      window.__tvAutoplay.found = true;
+      window.__tvAutoplay.wasPaused = v.paused;
+    }
+    if (v.paused && !window.__tvAutoplay.played) {
+      playMuted(v);
+      return;
+    }
+    if (v.paused && window.__tvAutoplay.played) {
+      // The page paused the video after it started (R-channel does
+      // this a few seconds in). Resume it only when the user has
+      // not interacted with the page: a pause after a click / key
+      // is the user's own pause and is never resumed. Bounded to
+      // 30 s after first play and 3 re-attempts.
+      if (!userInteracted && firstPlayedAt && Date.now() - firstPlayedAt < 30000 && replays < 3) {
+        replays++;
+        // Live stream stuck behind the edge (R-channel pauses and
+        // freezes ~20 s behind it; play() alone does not resume
+        // it). Seek to the end of the buffered data (the live
+        // edge) first. Do NOT seek to seekable.end: for live MSE
+        // it is Infinity (2^32 here), which the browser may take
+        // literally and strand the video past all buffered data.
+        if ((v.duration === Infinity || v.duration > 86400) && v.buffered && v.buffered.length) {
+          try { v.currentTime = v.buffered.end(v.buffered.length - 1); } catch (e) {}
+        }
+        playMuted(v);
+      }
+      return;
+    }
+    if (!v.paused) window.__tvAutoplay.played = true;
+    if (window.__tvAutoplay.played) {
+      // Re-apply while this video is the target: the page (React,
+      // carousel, ...) may re-apply a containing transform or
+      // replace the element, which would shrink the video back.
+      // play() is only ever called once per video element, so a
+      // user pause is never overridden by this polling.
+      if (!fillsWindow(v)) fillWindow(v);
+      else window.__tvAutoplay.fullscreen = true;
+    }
+  }
+  // Poll indefinitely (cheap: one video lookup and a rect per
+  // tick). The page may replace the video or re-apply a containing
+  // transform at any time, so the 90 s cap is gone; the poller
+  // dies with the page on channel switch.
+  setInterval(tick, 500);
+  tick();
+  return 'installed';
+})()"#;
+
 
 fn driver_thread(
     rx: Receiver<ChromeCmd>,
@@ -812,6 +1001,7 @@ async fn run_driver(
                 url,
                 user_agent,
                 click_css,
+                autoplay,
             } => {
                 // A UA change needs a new session (UA is a launch arg).
                 if session.is_some() && session_ua != user_agent {
@@ -893,6 +1083,28 @@ async fn run_driver(
                                     format!("click {sel} timed out (30 s) on {url}"),
                                 );
                             }
+                        }
+                    }
+                }
+                // Auto-play + in-window fullscreen (playback
+                // navigations only). Best-effort: a failure here
+                // must not fail the channel switch, so errors are
+                // only logged, never stored in last_error.
+                if autoplay && state.lock().unwrap().last_error.is_none() {
+                    match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        d.execute(AUTOPLAY_JS, vec![]),
+                    )
+                    .await
+                    {
+                        Ok(Ok(v)) => {
+                            log::info!("chrome: autoplay script -> {}", v.json());
+                        }
+                        Ok(Err(e)) => {
+                            log::warn!("chrome: autoplay script failed: {e:#}");
+                        }
+                        Err(_) => {
+                            log::warn!("chrome: autoplay script timed out (10 s)");
                         }
                     }
                 }
@@ -1121,6 +1333,24 @@ mod tests {
         } else {
             None
         }
+    }
+
+    /// The auto-play script must stay self-contained (no
+    /// requestFullscreen: fullscreen is within the window, via CSS).
+    #[test]
+    fn autoplay_script_contents() {
+        assert!(AUTOPLAY_JS.contains("window.__tvAutoplay"));
+        assert!(AUTOPLAY_JS.contains(".play()"));
+        assert!(AUTOPLAY_JS.contains("100vw"));
+        assert!(AUTOPLAY_JS.contains("setInterval"));
+        assert!(
+            AUTOPLAY_JS.contains("clearContainingBlocks"),
+            "a transformed ancestor would contain the fixed video (Twitch carousel)"
+        );
+        assert!(
+            !AUTOPLAY_JS.contains("requestFullscreen"),
+            "fullscreen is within the window (CSS), not the Fullscreen API"
+        );
     }
 
     #[test]
@@ -1539,4 +1769,269 @@ mod tests {
         backend.close();
         let _ = std::fs::remove_dir_all(&profile);
     }
+
+    /// Report of one channel's auto-play + in-window fullscreen
+    /// state, observed (never poked) by `poll_autoplay_state`.
+    struct AutoplayReport {
+        found: bool,
+        /// Whether the video was paused when first seen: false means
+        /// the service auto-plays on its own.
+        was_paused: Option<bool>,
+        playing: bool,
+        fullscreen: bool,
+        title: String,
+    }
+
+    /// Poll the autoplay report until the video is playing and fills
+    /// the window, or `budget` runs out. Observes only: unlike
+    /// `poll_main_video` it never clicks or calls play() itself, so
+    /// the result shows what the injected script achieved.
+    fn poll_autoplay_state(backend: &ChromeBackend, budget: Duration) -> AutoplayReport {
+        const STATE_JS: &str = r#"return (() => {
+          const a = window.__tvAutoplay || {};
+          const vs = Array.from(document.querySelectorAll('video')).map(v => {
+            const r = v.getBoundingClientRect();
+            return {paused: v.paused, t: v.currentTime, w: r.width, h: r.height,
+                    rs: v.readyState, d: v.duration};
+          });
+          return {autoplay: a, count: vs.length, videos: vs,
+                  iw: window.innerWidth, ih: window.innerHeight,
+                  title: document.title};
+        })()"#;
+        let deadline = std::time::Instant::now() + budget;
+        let mut last = AutoplayReport {
+            found: false,
+            was_paused: None,
+            playing: false,
+            fullscreen: false,
+            title: String::new(),
+        };
+        loop {
+            if let Ok(v) = backend.eval(STATE_JS, Duration::from_secs(30)) {
+                let a = v.get("autoplay");
+                last.found = a
+                    .and_then(|x| x.get("found"))
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                last.was_paused = a
+                    .and_then(|x| x.get("wasPaused"))
+                    .and_then(|x| x.as_bool());
+                last.fullscreen = a
+                    .and_then(|x| x.get("fullscreen"))
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                last.title = v
+                    .get("title")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let iw = v.get("iw").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let ih = v.get("ih").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                if let Some(videos) = v.get("videos").and_then(|x| x.as_array()) {
+                    // Main video: the largest one.
+                    let mut best: Option<&serde_json::Value> = None;
+                    for vid in videos {
+                        let w = vid.get("w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let h = vid.get("h").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        if best.map_or(true, |b| {
+                            let bw = b.get("w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                            let bh = b.get("h").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                            w * h > bw * bh
+                        }) {
+                            best = Some(vid);
+                        }
+                    }
+                    if let Some(main) = best {
+                        let paused = main
+                            .get("paused")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(true);
+                        let w = main.get("w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let h = main.get("h").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        // Unpaused with data is playing. (The old
+                        // code also needed currentTime to advance
+                        // between two samples, which a video that
+                        // plays only briefly between polls never
+                        // shows; R-channel pauses a few seconds in,
+                        // so the two-sample check missed it.)
+                        let rs = main.get("rs").and_then(|x| x.as_u64()).unwrap_or(0);
+                        if !paused && rs >= 2 {
+                            last.playing = true;
+                        }
+                        // Fills the window when the rect covers the
+                        // viewport (the script's CSS does this).
+                        if w >= iw - 2.0 && h >= ih - 2.0 && iw > 0.0 {
+                            last.fullscreen = true;
+                        }
+                    }
+                }
+                // Log every video's state: a second video (ad vs
+                // main) or a stalled readyState explains a video
+                // that never counts as playing.
+                let detail: Vec<String> = v
+                    .get("videos")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|vid| {
+                                format!(
+                                    "paused={} t={:.1} rs={} d={:.0}",
+                                    vid.get("paused")
+                                        .and_then(|x| x.as_bool())
+                                        .unwrap_or(true),
+                                    vid.get("t").and_then(|x| x.as_f64()).unwrap_or(-1.0),
+                                    vid.get("rs").and_then(|x| x.as_u64()).unwrap_or(0),
+                                    vid.get("d").and_then(|x| x.as_f64()).unwrap_or(-1.0)
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let play_err = a
+                    .and_then(|x| x.get("playErr"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                eprintln!(
+                    "autoplay state: found={} was_paused={:?} playing={} fullscreen={} playErr={:?} videos={:?} title={:?}",
+                    last.found, last.was_paused, last.playing, last.fullscreen, play_err, detail, last.title
+                );
+                if last.playing && last.fullscreen {
+                    return last;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return last;
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
+
+    /// Auto-play + in-window fullscreen, one channel per service.
+    /// Ignored by default: needs a display (Xvfb), google-chrome +
+    /// chromedriver, and network; takes minutes. Run with:
+    ///   xvfb-run -a cargo test --release -- --ignored chrome_autoplay
+    /// Each channel is navigated via navigate_with_click (the
+    /// production path, which installs the autoplay script) and the
+    /// video state is observed: whether the service auto-plays on
+    /// its own (`was_paused`), whether playback was achieved, and
+    /// whether the video fills the window. Playback is asserted
+    /// only where the entry page has a video that can play
+    /// (Rチャンネル, ABEMA NEWS, TBS FREE, Twitch); TVer live,
+    /// the YouTube Live hub, the ニコニコ生放送 list, and NHK ONE
+    /// (login wall) are reported only.
+    #[test]
+    #[ignore]
+    fn chrome_autoplay_services() {
+        assert!(
+            available(),
+            "selenium-chrome backend unavailable (need google-chrome + chromedriver)"
+        );
+        let profile = std::env::temp_dir().join("tv-viewer-chrome-autoplay-test");
+        let _ = std::fs::remove_dir_all(&profile);
+        let mut backend =
+            ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");
+        let config =
+            crate::config::Config::load(std::path::Path::new("channels.toml"))
+                .expect("load channels.toml");
+        // (channel id, assert playing + fullscreen)
+        let mut failures: Vec<String> = Vec::new();
+        let cases: [(&str, bool); 8] = [
+            ("rchannel-101", true),
+            // TVer live is report-only: on 2026-12-17 ~21:30-22:10
+            // JST the live pages (ntv/cx/tbs) showed only a poster
+            // (no <video>, no play control in the DOM), and neither
+            // JS clicks nor a trusted WebDriver click on the poster
+            // mounted a player within 60 s. If a video appears, the
+            // script plays it; but there was nothing to play. VOD
+            // episode playback is covered by the DRM test.
+            ("tver-ntv", false),
+            ("abema-news", true),
+            ("tbsfree-simul-02", true),
+            ("twitch", true),
+            ("youtube-news", false),
+            ("niconico", false),
+            ("nhkone", false),
+        ];
+        for (id, expect_play) in cases {
+            let w = config
+                .web
+                .iter()
+                .find(|w| w.id == id)
+                .unwrap_or_else(|| panic!("channel {id} not in channels.toml"));
+            eprintln!("=== autoplay check: {} {} ===", w.id, w.name);
+            let ua = w.user_agent.as_deref().and_then(|spec| {
+                let def = default_user_agent().unwrap_or_default();
+                crate::web::resolve_user_agent(spec, &def)
+            });
+            backend.navigate_with_click(&w.url, ua.as_deref(), w.click_css.as_deref());
+            wait_landing(&backend, &w.url);
+            if id == "abema-news" {
+                // ABEMA shows a free-viewing questionnaire (age +
+                // gender) before the player mounts. Answer it with
+                // a dummy adult profile (no account involved).
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = backend.eval(
+                    r#"return (() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '視聴する'); if (b) b.click(); return !!b; })()"#,
+                    Duration::from_secs(30),
+                );
+                std::thread::sleep(Duration::from_secs(3));
+                let answered = backend
+                    .eval(
+                        r#"return (() => {
+                            const d = document.querySelector('[role=dialog], dialog');
+                            if (!d) return 'no-dialog';
+                            const age = d.querySelector('input[name=age]');
+                            if (age) {
+                                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                                setter.call(age, '30');
+                                age.dispatchEvent(new Event('input', {bubbles: true}));
+                            }
+                            const g = d.querySelector('input[type=radio]');
+                            if (g) g.click();
+                            const go = Array.from(d.querySelectorAll('button')).find(b => b.textContent.includes('回答して視聴する'));
+                            if (go) { go.click(); return 'answered'; }
+                            return 'no-submit';
+                        })()"#,
+                        Duration::from_secs(30),
+                    );
+                eprintln!("abema questionnaire: {answered:?}");
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            let budget = if expect_play {
+                Duration::from_secs(90)
+            } else {
+                Duration::from_secs(45)
+            };
+            let rep = poll_autoplay_state(&backend, budget);
+            eprintln!(
+                "=== autoplay {id}: found={} was_paused={:?} playing={} fullscreen={} title={:?} ===",
+                rep.found, rep.was_paused, rep.playing, rep.fullscreen, rep.title
+            );
+            if expect_play {
+                // Collect instead of asserting immediately: one
+                // failing service must not abort the other checks.
+                if !rep.found {
+                    failures.push(format!("{id}: autoplay script found no video"));
+                }
+                if !rep.playing {
+                    failures.push(format!(
+                        "{id}: video did not play (found={} was_paused={:?})",
+                        rep.found, rep.was_paused
+                    ));
+                }
+                if !rep.fullscreen {
+                    failures.push(format!("{id}: video did not fill the window"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "autoplay failures:\n{}",
+            failures.join("\n")
+        );
+
+        backend.close();
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
 }

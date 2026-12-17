@@ -327,7 +327,7 @@ Chromium 内で行われる。
   モーダルと DRM が残り、再生は不可)。偽装が実際に送られていることは
   httpbin.org/user-agent で確認済み (3 プリセットとも)。
 - **すべての Web チャンネルは実 Chrome (Selenium) で見る** (`channels.toml` の
-  `[[web]]` の `backend = "selenium-chrome"`。全135エントリ。2026-12-15 に
+  `[[web]]` の `backend = "selenium-chrome"`。全134エントリ。2026-12-15 に
   CEF から切り替えた。CEF / Servo はフォールバックとして残す)。
   tv-viewer が chromedriver を子プロセスで起動し、thirtyfour クレートで
   実 Chrome を駆動する。Chrome は別ウィンドウで開くが、見た目上は
@@ -347,6 +347,33 @@ Chromium 内で行われる。
   (PulseAudio 等) 経由で、1seg の cpal 経路は使わない。ログインは
   Chrome のウィンドウの中で行い、Cookie は `~/.cache/tv-viewer/chrome`
   に保存される (CEF の `~/.cache/tv-viewer/cef` とは別)。
+- **Web チャンネルは自動再生し、動画はウィンドウ内で全画面になる**。
+  チャンネルに切り替えると、ドライバが JavaScript (AUTOPLAY_JS) を
+  ページに仕込み、動画要素があればミュートで再生を開始し、再生が
+  確認できたらミュートを解除する (ブラウザの自動再生ポリシー対策。
+  DRM テストと同じ方法)。既に自動再生するサービス (YouTube Live など
+  のハブページは動画が無いため対象外。1seg は対象外で既に自動再生
+  している) には何もしない。再生が始まった動画は CSS で Chrome
+  ウィンドウいっぱいに広げる (`position:fixed`、`100vw` / `100vh`、
+  `object-fit:contain`、黒背景)。これは**ウィンドウ内**の全画面で、
+  Chrome ウィンドウ自体は通常のウィンドウのままタイルに追従する。
+  OS レベルの全画面化ではない (Fullscreen API は使わない)。動画の
+  祖先に transform / filter / contain があると fixed 配置の基準が
+  その祖先になってしまうため (Twitch のカルーセルがそうだった)、
+  祖先のそれらも解除する。ページが動画を差し替えたり transform を
+  再適用したりしても追従するよう、ポーラーはページの寿命いっぱい
+  動く (安価な処理)。再生は動画要素ごとに最大 1 回だけ呼ぶので、
+  ユーザーが一時停止してもスクリプトが勝手に再開しない。ただし
+  ページが起動直後に動画を止めてしまった場合 (Rチャンネルが数秒で
+  止める) は、ユーザー操作が無ければ起動後 30 秒以内・最大 3 回まで
+  再開を試みる。ライブ配信で再生位置がライブエッジから遅れて固まっ
+  た場合は、バッファ末端 (ライブエッジ) にシークしてから再生する
+  (seekable.end は Infinity になるため使わない。誤って 2^32 に
+  シークすると動画が止まる)。各サービス 1 チャンネルずつで検証
+  (Rチャンネル、ABEMA NEWS、TBS FREE、Twitch で再生＋全画面を確認。
+  TVer ライブは番組が同時配信される時間帯のみ動画があり、その場合は
+  再生＋全画面を確認。YouTube Live ハブ、ニコニコ生放送一覧、NHK ONE
+  (ログイン壁) は動画が無いため報告のみ)。
   サイトごとの `user_agent` も Chrome 側に適用される
   (ChromeOptions の `--user-agent`。CEF のヘッダ上書きと違い、
   `navigator.userAgent` (JS 側) も変わる)。Web チャンネルから離れると
