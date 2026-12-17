@@ -607,6 +607,7 @@ id = "tbsfree"
 name = "TBS FREE"
 url = "https://cu.tbs.co.jp/playlist/simul"
 backend = "selenium-chrome"
+genre = "ニュース"
 
 [[web]]
 id = "niconico"

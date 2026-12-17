@@ -129,7 +129,7 @@ pub struct ViewerApp {
     audio_mode: AudioMode,
     /// channels.toml path, for saving audio_mode changes.
     config_path: std::path::PathBuf,
-    /// Selected genre filter ("すべて" = show all channels).
+    /// Selected genre filter (default "総合").
     genre_filter: String,
     /// Channel refresh (update button) in progress.
     refresh_running: bool,
@@ -231,7 +231,7 @@ impl ViewerApp {
             audio_channels: 2,
             audio_mode,
             config_path,
-            genre_filter: "すべて".to_string(),
+            genre_filter: "総合".to_string(),
             refresh_running: false,
             refresh_rx,
             refresh_tx,
@@ -1228,24 +1228,31 @@ impl eframe::App for ViewerApp {
             .map(|r| r.is_locked())
             .unwrap_or(false);
         let current_id = self.current.as_ref().map(|c| c.id.clone());
-        // Genre filter: "すべて" shows everything; otherwise only
-        // channels whose genre matches (1seg channels are all "総合").
-        let show_all = self.genre_filter == "すべて";
+        // Genre filter: only channels whose genre matches
+        // (1seg channels are all "総合").
         let channels: Vec<Channel> = self
             .config
             .channel
             .iter()
-            .filter(|c| show_all || c.genre() == self.genre_filter)
+            .filter(|c| c.genre() == self.genre_filter)
             .cloned()
             .collect();
         let web_channels: Vec<WebChannel> = self
             .config
             .web
             .iter()
-            .filter(|w| show_all || w.genre() == self.genre_filter)
+            .filter(|w| w.genre() == self.genre_filter)
             .cloned()
             .collect();
-        // Genres present in the config, in GENRES order, plus "すべて".
+        // Order within a genre: domestic, overseas, Korea, China.
+        // (Region keywords are from the actual ABEMA channel names:
+        // "海外ドラマ映画" is overseas, "韓国…" is Korea, "中国…"
+        // is China; everything else is domestic.)
+        let mut channels = channels;
+        channels.sort_by_key(|c| region_order(&c.name));
+        let mut web_channels = web_channels;
+        web_channels.sort_by_key(|w| region_order(&w.name));
+        // Genres present in the config, in GENRES order.
         let genres = available_genres(&self.config);
 
         egui::Panel::top("channels").show(ui, |ui| {
@@ -1268,7 +1275,7 @@ impl eframe::App for ViewerApp {
             // horizontal_wrapped: 9 channels + stop + lock must not be
             // clipped at 960 px window width (ch27 was cut off before).
             ui.horizontal_wrapped(|ui| {
-                ui.label("チャンネル:");
+                ui.label("地デジ:");
                 for ch in &channels {
                     let selected = current_id.as_deref() == Some(ch.id.as_str());
                     if ui
@@ -1418,11 +1425,28 @@ impl eframe::App for ViewerApp {
     }
 }
 
-/// Genres present in the config, in GENRES order, with "すべて"
-/// (show all) first. Only genres that have at least one channel
-/// appear, so the radio buttons never offer an empty genre.
+/// Genres present in the config, in GENRES order. Only genres
+/// that have at least one channel appear, so the radio buttons
+/// never offer an empty genre.
+/// Region priority for ordering channels within a genre:
+/// 0 = domestic (Japan), 1 = overseas (other than Korea/China),
+/// 2 = Korea, 3 = China. Keywords are from the actual ABEMA
+/// channel names ("海外ドラマ映画", "韓国ドラマ", "中国ドラマ").
+/// "K WORLD" has no region keyword and is treated as domestic.
+fn region_order(name: &str) -> u8 {
+    if name.contains('韓') {
+        2
+    } else if name.contains("中国") || name.contains("華流") {
+        3
+    } else if name.contains("海外") {
+        1
+    } else {
+        0
+    }
+}
+
 fn available_genres(config: &Config) -> Vec<String> {
-    let mut out = vec!["すべて".to_string()];
+    let mut out = Vec::new();
     for g in crate::config::GENRES {
         if config.channel.iter().any(|c| c.genre() == *g)
             || config.web.iter().any(|w| w.genre() == *g)
@@ -1500,5 +1524,31 @@ fn char_vk(ch: char) -> i32 {
         '0'..='9' => ch as i32,
         ' ' => 0x20,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::region_order;
+
+    #[test]
+    fn region_order_domestic_overseas_korea_china() {
+        // Domestic first.
+        assert_eq!(region_order("国内"), 0);
+        assert_eq!(region_order("映画"), 0);
+        assert_eq!(region_order("ABEMA"), 0);
+        // Overseas (other than Korea/China) second.
+        assert_eq!(region_order("海外映画"), 1);
+        // Korea third.
+        assert_eq!(region_order("韓国"), 2);
+        assert_eq!(region_order("韓国ラブコメディ"), 2);
+        assert_eq!(region_order("韓流ドラマ"), 2);
+        // China last.
+        assert_eq!(region_order("中国"), 3);
+        assert_eq!(region_order("華流ドラマ"), 3);
+        // Full ordering: domestic < overseas < Korea < China.
+        let mut names = vec!["中国", "韓国", "海外映画", "国内"];
+        names.sort_by_key(|n| region_order(n));
+        assert_eq!(names, vec!["国内", "海外映画", "韓国", "中国"]);
     }
 }

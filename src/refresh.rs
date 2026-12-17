@@ -111,7 +111,7 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         (
             "TBS FREE",
             "https://cu.tbs.co.jp/playlist/simul",
-            r#"return Array.from(document.querySelectorAll('.liderRefocus')).map(s => s.getAttribute('aria-label'))"#,
+            r#"return Array.from(document.querySelectorAll('.sliderRefocus')).map(s => s.getAttribute('aria-label'))"#,
         ),
     ] {
         match fetch_names(&mut backend, url, js) {
@@ -215,7 +215,21 @@ fn refresh_abema(backend: &mut ChromeBackend) -> Result<(String, usize)> {
         let Some(name) = ch.get("name").and_then(|x| x.as_str()) else {
             continue;
         };
-        let (genre, short) = abema_genre_name(name);
+        let (genre, short) = genre_name(name);
+        // Genre not determined by the name: check Wikipedia for an
+        // anime infobox (only these channels, only during refresh).
+        let genre = match genre {
+            Some(g) => Some(g),
+            None => {
+                let anime = is_anime_on_wikipedia(&short);
+                log::info!("refresh: ABEMA {short} Wikipedia anime={anime}");
+                if anime {
+                    Some("アニメ")
+                } else {
+                    None
+                }
+            }
+        };
         entries.push_str("[[web]]\n");
         entries.push_str(&format!("id = \"{id}\"\n"));
         entries.push_str(&format!("name = \"{short}\"\n"));
@@ -245,7 +259,107 @@ fn refresh_abema(backend: &mut ChromeBackend) -> Result<(String, usize)> {
 /// "ABEMA NEWS" would leave "ABEMA", colliding with the existing
 /// "ABEMA" (abema-anime, アニメ). "ABEMA NEWS" is the channel's
 /// brand name, so it stays.
-fn abema_genre_name(name: &str) -> (Option<&'static str>, String) {
+/// "コメディ"/"ロマンス" -> ドラマ; "麻雀"/"将棋" -> ゲーム;
+/// "SPORTS"/"格闘"/"プロレス"/"競輪"/"オートレース" -> スポーツ;
+/// "HIPHOP" -> 音楽. These new rules come after ドラマ/アニメ/NEWS,
+/// so "アニメ" still wins over "コメディ" (e.g. ラブコメアニメ).
+/// The new keywords are not stripped from the name (stripping them
+/// would empty short names like "麻雀" or "SPORTS").
+
+/// Japanese Wikipedia API (MediaWiki) for anime detection.
+/// Only channels whose genre could not be determined from the
+/// name are checked, and only during a channel refresh (never at
+/// startup). The result is written to channels.toml, so a channel
+/// is not re-queried on every launch.
+const WIKIPEDIA_API: &str = "https://ja.wikipedia.org/w/api.php";
+const WIKIPEDIA_UA: &str =
+    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; anime genre check)";
+
+/// Parse a MediaWiki API response (query.pages) and report whether
+/// any returned page's wikitext contains an anime infobox
+/// ("Infobox animanga" or "TVAnime"). A missing page, or a page
+/// without the infobox, is not anime.
+fn wikipedia_response_is_anime(v: &serde_json::Value) -> bool {
+    let Some(pages) = v.get("query").and_then(|q| q.get("pages")) else {
+        return false;
+    };
+    let Some(page) = pages.as_object().and_then(|m| m.values().next()) else {
+        return false;
+    };
+    if page.get("missing").is_some() {
+        return false;
+    }
+    let text = page
+        .get("revisions")
+        .and_then(|r| r.as_array())
+        .and_then(|a| a.first())
+        .and_then(|r| r.get("slots"))
+        .and_then(|s| s.get("main"))
+        .and_then(|m| m.get("*"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("");
+    let lower = text.to_lowercase();
+    lower.contains("infobox animanga") || lower.contains("tvanime")
+}
+
+/// Fetch one Wikipedia title's wikitext and report whether it has
+/// an anime infobox. Returns false on a missing page, a network
+/// error, or an unparsable response (the channel stays 総合).
+fn wikipedia_page_is_anime(title: &str) -> bool {
+    let resp = match ureq::get(WIKIPEDIA_API)
+        .header("User-Agent", WIKIPEDIA_UA)
+        .query("action", "query")
+        .query("prop", "revisions")
+        .query("rvprop", "content")
+        .query("rvslots", "main")
+        .query("format", "json")
+        .query("titles", title)
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("refresh: Wikipedia lookup for {title:?} failed: {e}");
+            return false;
+        }
+    };
+    let body = match resp.into_body().read_to_string() {
+        Ok(b) => b,
+        Err(e) => {
+            log::warn!("refresh: Wikipedia response for {title:?} unreadable: {e}");
+            return false;
+        }
+    };
+    let v: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("refresh: Wikipedia response for {title:?} unparsable: {e}");
+            return false;
+        }
+    };
+    wikipedia_response_is_anime(&v)
+}
+
+/// Is this channel name an anime title? Checks both the plain
+/// title and the disambiguated "[title] (アニメ)" page: on
+/// Japanese Wikipedia, when several works share a name, the anime
+/// version is often at "[title] (アニメ)".
+fn is_anime_on_wikipedia(name: &str) -> bool {
+    let base = name.trim();
+    if base.is_empty() {
+        return false;
+    }
+    if wikipedia_page_is_anime(base) {
+        return true;
+    }
+    wikipedia_page_is_anime(&format!("{base} (アニメ)"))
+}
+
+/// Classify a channel name into a genre from keywords, and
+/// return the display name (keywords stripped). Generic: used for
+/// ABEMA channels and for TBS FREE ("24時間ニュース" -> ニュース).
+/// Returns None when no keyword matches (the caller may then try
+/// the Wikipedia anime check).
+fn genre_name(name: &str) -> (Option<&'static str>, String) {
     let base = name.replace("チャンネル", "");
     let short = |s: &str, drop: &str| {
         s.replace(drop, "")
@@ -256,10 +370,32 @@ fn abema_genre_name(name: &str) -> (Option<&'static str>, String) {
     let tidy = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     if base.contains("ドラマ") || base.contains("時代劇") {
         (Some("ドラマ"), short(&base, "ドラマ"))
-    } else if base.contains("アニメ") {
+    } else if base.contains("アニメ")
+        || base.contains("異世界")
+        || base.contains("ファンタジー")
+        // NOTE: a name containing "ジャンプ" (e.g. ジャンプフェスタ)
+        // is treated as anime. This rule may be too broad if
+        // "ジャンプ" ever appears in a non-anime channel name;
+        // revisit it if that happens.
+        || base.contains("ジャンプ")
+    {
         (Some("アニメ"), short(&base, "アニメ"))
-    } else if base.contains("NEWS") {
+    } else if base.contains("NEWS") || base.contains("ニュース") {
         (Some("ニュース"), tidy(&base))
+    } else if base.contains("コメディ") || base.contains("ロマンス") {
+        (Some("ドラマ"), tidy(&base))
+    } else if base.contains("麻雀") || base.contains("将棋") {
+        (Some("ゲーム"), tidy(&base))
+    } else if base.contains("SPORTS")
+        || base.contains("格闘")
+        || base.contains("プロレス")
+        || base.contains("競輪")
+        || base.contains("オートレース")
+        || base.contains("釣り")
+    {
+        (Some("スポーツ"), tidy(&base))
+    } else if base.contains("HIPHOP") {
+        (Some("音楽"), tidy(&base))
     } else {
         (None, tidy(&base))
     }
@@ -361,43 +497,151 @@ mod tests {
     use super::*;
 
     #[test]
-    fn abema_genre_name_rules() {
+    fn genre_name_rules() {
         // API names end in "チャンネル"; it is stripped first.
         assert_eq!(
-            abema_genre_name("ABEMA アニメチャンネル"),
+            genre_name("ABEMA アニメチャンネル"),
             (Some("アニメ"), "ABEMA".to_string())
         );
         assert_eq!(
-            abema_genre_name("アニメSPECIALチャンネル"),
+            genre_name("アニメSPECIALチャンネル"),
             (Some("アニメ"), "SPECIAL".to_string())
         );
         assert_eq!(
-            abema_genre_name("韓国ドラマチャンネル"),
+            genre_name("韓国ドラマチャンネル"),
             (Some("ドラマ"), "韓国".to_string())
         );
         assert_eq!(
-            abema_genre_name("韓国時代劇チャンネル"),
+            genre_name("韓国時代劇チャンネル"),
             (Some("ドラマ"), "韓国時代劇".to_string())
         );
         assert_eq!(
-            abema_genre_name("ドラマ映画チャンネル"),
+            genre_name("ドラマ映画チャンネル"),
             (Some("ドラマ"), "映画".to_string())
         );
         // NEWS -> ニュース, but the name is kept: stripping "NEWS"
         // from "ABEMA NEWS" would leave "ABEMA", colliding with the
         // existing "ABEMA" (abema-anime, アニメ).
         assert_eq!(
-            abema_genre_name("ABEMA NEWSチャンネル"),
+            genre_name("ABEMA NEWSチャンネル"),
             (Some("ニュース"), "ABEMA NEWS".to_string())
         );
         assert_eq!(
-            abema_genre_name("ABEMA NEWS会見チャンネル"),
+            genre_name("ABEMA NEWS会見チャンネル"),
             (Some("ニュース"), "ABEMA NEWS会見".to_string())
         );
         assert_eq!(
-            abema_genre_name("ABEMA SPECIALチャンネル"),
+            genre_name("ABEMA SPECIALチャンネル"),
             (None, "ABEMA SPECIAL".to_string())
         );
+        // New rules (2026-12-17): comedy/romance -> ドラマ,
+        // mahjong/shogi -> ゲーム, sports keywords -> スポーツ,
+        // HIPHOP -> 音楽. アニメ still wins over コメディ.
+        assert_eq!(
+            genre_name("韓国ラブコメディ"),
+            (Some("ドラマ"), "韓国ラブコメディ".to_string())
+        );
+        assert_eq!(
+            genre_name("韓国ラブロマンス"),
+            (Some("ドラマ"), "韓国ラブロマンス".to_string())
+        );
+        assert_eq!(
+            genre_name("麻雀チャンネル"),
+            (Some("ゲーム"), "麻雀".to_string())
+        );
+        assert_eq!(
+            genre_name("将棋チャンネル"),
+            (Some("ゲーム"), "将棋".to_string())
+        );
+        assert_eq!(
+            genre_name("SPORTSチャンネル"),
+            (Some("スポーツ"), "SPORTS".to_string())
+        );
+        assert_eq!(
+            genre_name("格闘チャンネル"),
+            (Some("スポーツ"), "格闘".to_string())
+        );
+        assert_eq!(
+            genre_name("新日本プロレスチャンネル"),
+            (Some("スポーツ"), "新日本プロレス".to_string())
+        );
+        assert_eq!(
+            genre_name("競輪・オートレースチャンネル"),
+            (Some("スポーツ"), "競輪・オートレース".to_string())
+        );
+        assert_eq!(
+            genre_name("HIPHOPチャンネル"),
+            (Some("音楽"), "HIPHOP".to_string())
+        );
+        assert_eq!(
+            genre_name("ラブコメアニメチャンネル"),
+            (Some("アニメ"), "ラブコメ".to_string())
+        );
+        // 釣り -> スポーツ.
+        assert_eq!(
+            genre_name("釣りチャンネル"),
+            (Some("スポーツ"), "釣り".to_string())
+        );
+        // Anime-genre names without the literal "アニメ".
+        assert_eq!(
+            genre_name("異世界・ファンタジーチャンネル"),
+            (Some("アニメ"), "異世界・ファンタジー".to_string())
+        );
+        // ジャンプ -> アニメ (see the NOTE in genre_name).
+        assert_eq!(
+            genre_name("ジャンプフェスタチャンネル"),
+            (Some("アニメ"), "ジャンプフェスタ".to_string())
+        );
+        // アニメ still wins over コメディ (priority check).
+        assert_eq!(
+            genre_name("ラブコメアニメチャンネル"),
+            (Some("アニメ"), "ラブコメ".to_string())
+        );
+        // TBS FREE: the only live channel is 24時間ニュース.
+        assert_eq!(
+            genre_name("24時間ニュース"),
+            (Some("ニュース"), "24時間ニュース".to_string())
+        );
+        // TVer network names have no genre keyword, so they are 総合
+        // (None). No channel-count assertion: independent stations
+        // may be added later, so the count is not fixed at 5.
+        for name in ["日テレ系", "テレ朝系", "TBS系", "テレ東系", "フジ系"] {
+            assert_eq!(genre_name(name), (None, name.to_string()));
+        }
+    }
+
+    #[test]
+    fn wikipedia_response_is_anime_cases() {
+        // A page whose wikitext has Infobox animanga/TVAnime.
+        let anime = serde_json::json!({
+            "query": { "pages": { "1": {
+                "title": "ちびまる子ちゃん",
+                "revisions": [{ "slots": { "main": { "*":
+                    "{{Infobox animanga/Header}}\n{{Infobox animanga/TVAnime}}" } } }]
+            } } }
+        });
+        assert!(wikipedia_response_is_anime(&anime));
+        // A missing page.
+        let missing = serde_json::json!({
+            "query": { "pages": { "-1": { "title": "異世界・ファンタジー", "missing": "" } } }
+        });
+        assert!(!wikipedia_response_is_anime(&missing));
+        // A page without an anime infobox.
+        let plain = serde_json::json!({
+            "query": { "pages": { "2": {
+                "title": "麻雀",
+                "revisions": [{ "slots": { "main": { "*": "麻雀は牌を使ったゲームである。" } } }]
+            } } }
+        });
+        assert!(!wikipedia_response_is_anime(&plain));
+    }
+
+    #[test]
+    fn wikipedia_live_known_titles() {
+        // Live check against the real API (needs network).
+        // A known anime title has the infobox, a non-anime does not.
+        assert!(is_anime_on_wikipedia("ちびまる子ちゃん"));
+        assert!(!is_anime_on_wikipedia("麻雀"));
     }
 
     #[test]

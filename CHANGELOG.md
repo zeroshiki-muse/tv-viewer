@@ -2,6 +2,70 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## genre-channels を main にマージ + ジャンル判定の拡充 (2026-12-17)
+
+- genre-channels ブランチ (2d5e880、5ac94b7) を main (e3107cf) に
+  マージした (マージコミット 3120d38)。競合は CHANGELOG.md のみ
+  (両方とも先頭に項目を追加)。src/chrome.rs は自動マージ
+  (DRM テスト軽量化と click_css の両方が残る)。ビルド OK、テスト
+  29 passed / 4 ignored、録画 ch27 TS のヘッドレス復号 424 フレーム、
+  DRM 軽量化テスト PASS (76.73s、EME ok 5ch、再生 3ch)。
+- 「すべて」をジャンル選択から削除した (src/app.rs、src/config.rs)。
+  ラジオボタンはチャンネルがあるジャンルのみ (総合 / ニュース /
+  スポーツ / ドラマ / アニメ / ゲーム / VTuber)。既定は「総合」
+  (1seg 9ch が総合で、最初のジャンル)。「すべて」を表す特別な値は
+  除去した。
+- 地上波 (1seg) のセクション見出しを「チャンネル:」から「地デジ:」
+  に変更した (src/app.rs)。「チャンネル更新」ボタンや Web チャンネル
+  のラベルは対象外。
+- ABEMA のジャンル判定を拡充した (src/refresh.rs: `genre_name`、
+  旧 `abema_genre_name` を汎用化)。追加ルール (優先順位は既存の
+  ドラマ／アニメ／ニュースの後): 「コメディ」「ロマンス」→ ドラマ、
+  「麻雀」「将棋」→ ゲーム、「SPORTS」「格闘」「プロレス」「競輪」
+  「オートレース」「釣り」→ スポーツ、「HIPHOP」→ 音楽、「異世界」
+  「ファンタジー」「ジャンプ」→ アニメ (「ジャンプ」は広すぎる
+  可能性があるため、ソースに注釈あり。後で見直すかもしれない)。
+  「NEWS」に加え、かなの「ニュース」もニュースにする
+  (24時間ニュース用)。
+- ジャンルが名前から確定できない ABEMA チャンネルは、Wikipedia
+  (日本語版) でアニメ判定する (src/refresh.rs、ureq)。チャンネル名
+  (「チャンネル」除去) を記事タイトルとして MediaWiki API
+  (ja.wikipedia.org/w/api.php) で取得し、「Infobox animanga」または
+  「TVAnime」があればアニメにする。「[名前]」と「[名前] (アニメ)」
+  の両方を検査する (曖昧さ回避)。チャンネル更新ボタンを押したとき
+  のみ実行し、結果は channels.toml に書き込む (起動時は問い合わせ
+  ない)。適切な User-Agent を付ける。ページがない場合や取得に失敗
+  した場合は総合のまま。確認済み: ちびまる子ちゃんは Infobox
+  animanga あり、麻雀はなし、異世界・ファンタジーは記事なし。
+  ABEMA API (api.abema.io/v1/channels) にはジャンル／カテゴリ情報は
+  ない (キー: broadcastRegionPolicy、gnid、id、name、playback、
+  status のみ)。そのため名前ベースの判定が唯一の方法。
+- TBS FREE: セレクタの綴り誤りを修正 (`.liderRefocus` →
+  `.sliderRefocus`、src/refresh.rs)。aria-label「24時間ニュース」、
+  リンク /live_event/simul-02。ライブはこの 1ch のみ。ジャンル判定
+  を ABEMA 専用にせず汎用化し (genre_name)、TBS FREE のエントリに
+  `genre = "ニュース"` を付けた (channels.toml)。ジャンルが確定
+  できない TBS FREE チャンネルにも Wikipedia 判定を適用する。
+- TVer: チャンネル名は `.ChannelTabs_officialIcon__* > span` の
+  aria-label (日テレ系、テレ朝系、TBS系、テレ東系、フジ系)。件数を
+  5 に決め打ちしない (独立局が増える可能性があるため)。取得できた
+  チャンネルをそのまま使う。地上波系列なのでジャンルは総合
+  (genre_name は None を返す)。
+- チャンネル一覧の並び順を、ジャンル内で国内 → 海外 → 韓国 →
+  中国にした (src/app.rs: `region_order`)。キーワードは実際の
+  ABEMA チャンネル名から決めた (「海外ドラマ映画」が海外、
+  「韓国…」が韓国、「中国…」が中国、それ以外は国内)。「K WORLD」
+  には地域キーワードがなく、国内扱いになる (要確認)。
+- GUI テスト (Xvfb): ラジオボタンに「すべて」なし、既定「総合」、
+  「地デジ」表示、ニュース 4ch (ABEMA NEWS、ABEMA NEWS会見、
+  YouTube Live ニュース、TBS FREE)、アニメ 26ch、スポーツ 1ch
+  (YouTube Live スポーツ)、ドラマ 9ch が国内→海外→韓国→中国の順
+  (映画、映画2、国内、海外映画1、韓国、韓国2、韓国なつかし、
+  韓国時代劇、中国)、1seg ch27 ライブ 15.0fps を確認。ABEMA の
+  新ルール (麻雀、SPORTS、釣り、ジャンプなど) は、channels.toml
+  を次に「チャンネル更新」したときに反映される (現行の
+  channels.toml は旧ルールで生成されたため)。
+
 ## ABEMA NEWS をニュースジャンルに + ジャンル選択をラジオボタンに (2026-12-17)
 
 - ABEMA の「NEWS」を含むチャンネル (ABEMA NEWS、ABEMA NEWS会見) を

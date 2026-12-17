@@ -104,7 +104,6 @@ impl WebChannel {
 /// Rチャンネル アニメ／特撮 and ABEMA アニメ). ゲーム / VTuber
 /// are added for the Niconico / Twitch / YouTube Live category
 /// entries. "その他（年齢制限）" is intentionally omitted.
-/// "すべて" is the filter's show-all pseudo-genre, not a channel genre.
 pub const GENRES: &[&str] = &[
     "総合",
     "ニュース",

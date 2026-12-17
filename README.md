@@ -155,7 +155,7 @@ GI 1/8 を受信側で適用する。
 ## ジャンル
 
 画面上部の「ジャンル:」ラジオボタンで選んだジャンルだけがチャンネル
-リストに表示される。「すべて」(既定) では全チャンネルが表示される。
+リストに表示される。既定は「総合」。
 ドロップダウンは開くと別ウィンドウの Chrome に隠れてしまうため、
 常時表示のラジオボタンにした (2026-12-17)。
 ジャンルは `channels.toml` の各エントリの `genre` フィールドで決まり、
@@ -178,14 +178,28 @@ News、アニメは Rチャンネル アニメ／特撮と ABEMA アニメ)。
   YouTube Live ゲーム (https://www.youtube.com/gaming)。
 - VTuber: ニコニコ生放送「VTuber」
   (https://live.nicovideo.jp/recent?tab=vtuber)。
-- ニュース: ABEMA の「NEWS」を含むチャンネル (ABEMA NEWS、ABEMA
-  NEWS会見。名前はそのまま。「NEWS」を除くと「ABEMA NEWS」が「ABEMA」
-  になり、既存の「ABEMA」(abema-anime、アニメ) と重なるため)、
-  YouTube Live ニュース (https://www.youtube.com/news)。
-- スポーツ: YouTube Live スポーツ (https://www.youtube.com/sports)。
-- ドラマ: ABEMA の「ドラマ」「時代劇」を含むチャンネル。名前から
-  「ドラマ」を除く (「時代劇」は残す)。
-- アニメ: ABEMA の「アニメ」を含むチャンネル。名前から「アニメ」を除く。
+- ニュース: ABEMA の「NEWS」または「ニュース」を含むチャンネル
+  (ABEMA NEWS、ABEMA NEWS会見。名前はそのまま。「NEWS」を除くと
+  「ABEMA NEWS」が「ABEMA」になり、既存の「ABEMA」(abema-anime、
+  アニメ) と重なるため)、YouTube Live ニュース
+  (https://www.youtube.com/news)、TBS FREE (ライブは 24時間ニュース)。
+- スポーツ: YouTube Live スポーツ (https://www.youtube.com/sports)、
+  ABEMA の「SPORTS」「格闘」「プロレス」「競輪」「オートレース」
+  「釣り」を含むチャンネル。
+- ドラマ: ABEMA の「ドラマ」「時代劇」「コメディ」「ロマンス」を
+  含むチャンネル。名前から「ドラマ」を除く (「時代劇」は残す)。
+- アニメ: ABEMA の「アニメ」「異世界」「ファンタジー」「ジャンプ」
+  を含むチャンネル。名前から「アニメ」を除く。「ジャンプ」は広すぎる
+  可能性があるため、ソースに注釈あり。名前から決まらないチャンネルは
+  Wikipedia でアニメ判定する (後述)。
+- ゲーム: ABEMA の「麻雀」「将棋」を含むチャンネル。
+- 音楽: ABEMA の「HIPHOP」を含むチャンネル。
+- TVer の地上波系列 (日テレ系、テレ朝系、TBS系、テレ東系、フジ系)
+  はジャンルキーワードがないため「総合」になる。
+
+ジャンル内での並び順は、国内 → 海外 → 韓国 → 中国
+(キーワードは実際の ABEMA チャンネル名から決めた。「海外ドラマ映画」
+が海外、「韓国…」が韓国、「中国…」が中国、それ以外は国内)。
 
 ### チャンネル更新ボタン
 
@@ -193,10 +207,15 @@ News、アニメは Rチャンネル アニメ／特撮と ABEMA アニメ)。
 (使い捨ての Chrome プロファイル) で開いてチャンネル名と ID を
 取得し、`channels.toml` の自動更新セクションを書き換えて再読み込み
 する。ABEMA は API (https://api.abema.io/v1/channels) から取得し、
-ドラマ／アニメのジャンルと名前短縮も適用する。Rチャンネル TV は
-番組タイトルしか取れないため (後述)、件数だけ報告する。TVer /
-TBS FREE / NHK はチャンネル名を抽出して結果に表示するだけ
-(URL は変わらないため書き換えない)。
+ジャンル判定と名前短縮も適用する。ジャンルが名前から決まらない
+チャンネルは、日本語版 Wikipedia (MediaWiki API) でアニメ判定する
+(「Infobox animanga」または「TVAnime」があればアニメ。「[名前]」と
+「[名前] (アニメ)」の両方を検査)。ABEMA API にはジャンル情報はない。
+Rチャンネル TV は番組タイトルしか取れないため (後述)、件数だけ報告
+する。TVer / TBS FREE / NHK はチャンネル名を抽出して結果に表示する
+だけ (URL は変わらないため書き換えない)。TBS FREE の抽出は
+`.sliderRefocus` の aria-label を使う (ライブは 24時間ニュースのみ)。
+TVer のチャンネル数は決め打ちしない (独立局が増える可能性があるため)。
 
 Rチャンネル TV の注意: `div.chakra-skeleton > img` の alt 属性は
 チャンネル名ではなく現在放送中の番組タイトルである
