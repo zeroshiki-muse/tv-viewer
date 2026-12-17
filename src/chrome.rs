@@ -231,6 +231,14 @@ enum ChromeCmd {
     ClickVideo {
         reply: Sender<Result<bool>>,
     },
+    /// Click the element matching a CSS selector (a WebDriver click,
+    /// i.e. a trusted user gesture). Used for multi-step interactions
+    /// (e.g. R-channel TV: click the genre <select>, then click an
+    /// <option>). Returns an error when the element is not found.
+    Click {
+        selector: String,
+        reply: Sender<Result<()>>,
+    },
     /// Move/resize the Chrome window onto the egui video tile.
     /// (x, y, w, h) is the tile's screen rect in physical pixels;
     /// `parent` is the egui window's X window id, used to raise
@@ -400,6 +408,23 @@ impl ChromeBackend {
         reply_rx
             .recv_timeout(timeout)
             .context("chrome click_video timed out")?
+    }
+
+    /// Click the element matching a CSS selector (blocking, up to
+    /// `timeout`). A WebDriver click, i.e. a trusted user gesture.
+    /// Used for multi-step interactions (R-channel TV genre
+    /// <select>). Returns an error when the element is not found.
+    pub fn click_css(&self, selector: &str, timeout: Duration) -> Result<()> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Result<()>>();
+        self.tx
+            .send(ChromeCmd::Click {
+                selector: selector.to_string(),
+                reply: reply_tx,
+            })
+            .context("chrome driver thread is gone")?;
+        reply_rx
+            .recv_timeout(timeout)
+            .context("chrome click timed out")?
     }
 
     /// Snapshot of the driver state (for the GUI status line).
@@ -919,6 +944,25 @@ async fn run_driver(
                         {
                             Ok(r) => r,
                             Err(_) => Err(anyhow::anyhow!("click_video timed out (30 s)")),
+                        }
+                    }
+                };
+                let _ = reply.send(res);
+            }
+            ChromeCmd::Click { selector, reply } => {
+                let res = match &session {
+                    None => Err(anyhow::anyhow!("no Chrome session open")),
+                    Some(d) => {
+                        match tokio::time::timeout(
+                            Duration::from_secs(30),
+                            click_css_selector(d, &selector),
+                        )
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(_) => {
+                                Err(anyhow::anyhow!("click {selector} timed out (30 s)"))
+                            }
                         }
                     }
                 };
