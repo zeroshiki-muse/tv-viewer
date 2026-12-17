@@ -1432,9 +1432,11 @@ impl eframe::App for ViewerApp {
 /// 0 = domestic (Japan), 1 = overseas (other than Korea/China),
 /// 2 = Korea, 3 = China. Keywords are from the actual ABEMA
 /// channel names ("海外ドラマ映画", "韓国ドラマ", "中国ドラマ").
-/// "K WORLD" has no region keyword and is treated as domestic.
+/// A "K" prefix ("K WORLD", "K-POP") is Korea (K-POP, K-drama).
 fn region_order(name: &str) -> u8 {
-    if name.contains('韓') {
+    // "K" as a prefix (K-POP, K-drama): e.g. "K WORLD". Only at the
+    // start of the name, so a "K" inside another word does not match.
+    if name.contains('韓') || name.starts_with("K ") || name.starts_with("K-") {
         2
     } else if name.contains("中国") || name.contains("華流") {
         3
@@ -1546,6 +1548,11 @@ mod tests {
         // China last.
         assert_eq!(region_order("中国"), 3);
         assert_eq!(region_order("華流ドラマ"), 3);
+        // "K" as a prefix is Korea (K-POP, K-drama).
+        assert_eq!(region_order("K WORLD"), 2);
+        assert_eq!(region_order("K-POP"), 2);
+        // "K" inside a word is not a prefix: domestic.
+        assert_eq!(region_order("AKB"), 0);
         // Full ordering: domestic < overseas < Korea < China.
         let mut names = vec!["中国", "韓国", "海外映画", "国内"];
         names.sort_by_key(|n| region_order(n));
