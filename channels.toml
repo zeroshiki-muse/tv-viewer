@@ -559,6 +559,14 @@ user_agent = "windows-chrome"
 genre = "ゲーム"
 
 [[web]]
+id = "mahjong-2"
+name = "麻雀2"
+url = "https://abema.tv/now-on-air/mahjong-2"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
+genre = "ゲーム"
+
+[[web]]
 id = "shogi"
 name = "将棋"
 url = "https://abema.tv/now-on-air/shogi"
@@ -612,6 +620,7 @@ name = "CM"
 url = "https://abema.tv/now-on-air/commercial"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "その他"
 
 [[web]]
 id = "keirin-auto"

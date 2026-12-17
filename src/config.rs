@@ -97,13 +97,15 @@ impl WebChannel {
 /// (https://channel.rakuten.co.jp/tv), whose genre tabs are (in
 /// page order) ニュース／報道, スポーツ, 情報／ワイドショー,
 /// ドラマ, 音楽, バラエティ, 映画, アニメ／特撮,
-/// ドキュメンタリー／教養, 趣味／教育, キッズ, その他（年齢制限）
+/// ドキュメンタリー／教養, 趣味／教育, キッズ, その他, 年齢制限
 /// (verified 2026-12-17; "全57チャンネル"). Short names are used
 /// here so a genre is shared across services (e.g. ニュース covers
 /// Rチャンネル ニュース／報道 and YouTube Live News; アニメ covers
 /// Rチャンネル アニメ／特撮 and ABEMA アニメ). ゲーム / VTuber
 /// are added for the Niconico / Twitch / YouTube Live category
-/// entries. "その他（年齢制限）" is intentionally omitted.
+/// entries. "その他" holds ABEMA CMチャンネル (CM-dedicated
+/// channels); "年齢制限" holds the Rチャンネル TV age-restricted
+/// channels (genreId 14, R15+), listed only, never played.
 pub const GENRES: &[&str] = &[
     "総合",
     "ニュース",
@@ -119,6 +121,8 @@ pub const GENRES: &[&str] = &[
     "キッズ",
     "ゲーム",
     "VTuber",
+    "その他",
+    "年齢制限",
 ];
 
 #[derive(Debug, Clone, Deserialize)]

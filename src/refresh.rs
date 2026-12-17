@@ -426,6 +426,13 @@ fn genre_name(name: &str) -> (Option<&'static str>, String) {
         (Some("スポーツ"), tidy(&base))
     } else if base.contains("HIPHOP") {
         (Some("音楽"), tidy(&base))
+    } else if base.contains("CM") {
+        // CM-dedicated channels (e.g. ABEMA "CMチャンネル") go to
+        // "その他". Placed after the specific genre rules so a
+        // specific genre wins if a name contains both (a
+        // hypothetical "CMアニメ" would stay アニメ). This is about
+        // CM *channels*, not commercials in general.
+        (Some("その他"), tidy(&base))
     } else {
         (None, tidy(&base))
     }
@@ -699,6 +706,16 @@ mod tests {
             genre_name("ABEMA SPECIALチャンネル"),
             (None, "ABEMA SPECIAL".to_string())
         );
+        // CMチャンネル -> その他 (CM-dedicated channels only).
+        assert_eq!(
+            genre_name("CMチャンネル"),
+            (Some("その他"), "CM".to_string())
+        );
+        // A specific genre wins over CM.
+        assert_eq!(
+            genre_name("CMアニメチャンネル"),
+            (Some("アニメ"), "CM".to_string())
+        );
         // New rules (2026-12-17): comedy/romance -> ドラマ,
         // mahjong/shogi -> ゲーム, sports keywords -> スポーツ,
         // HIPHOP -> 音楽. アニメ still wins over コメディ.
@@ -846,5 +863,6 @@ mod tests {
         assert_eq!(out, "a\n# BEGIN ABEMA\n\nnew\n# END ABEMA\nb\n");
         assert!(replace_section(text, "MISSING", "x").is_err());
     }
+
 
 }
