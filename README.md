@@ -191,8 +191,9 @@ VTuber、年齢制限。
 - ニュース: ABEMA の「NEWS」または「ニュース」を含むチャンネル
   (ABEMA NEWS、ABEMA NEWS会見。名前はそのまま。「NEWS」を除くと
   「ABEMA NEWS」が「ABEMA」になり、既存の「ABEMA」(abema-anime、
-  アニメ) と重なるため)、YouTube Live ニュース
-  (https://www.youtube.com/news)、TBS FREE (ライブは 24時間ニュース)。
+  アニメ) と重なるため)、YouTube Live ニュース (チャンネルごとに展
+  開。ライブタブの「ライブ配信中 - ニュース」シェルフから「チャンネ
+  ル更新」で取得。2026-12-18 は 3ch)、TBS FREE (ライブは 24時間ニュース)。
 - スポーツ: YouTube Live スポーツ (https://www.youtube.com/sports)、
   ABEMA の「SPORTS」「格闘」「プロレス」「競輪」「オートレース」
   を含むチャンネル。「釣り」は趣味に移した。
@@ -296,9 +297,9 @@ Chromium 内で行われる。
 | Rチャンネル (58チャンネル) | https://channel.rakuten.co.jp/tv?channel=<id> | 不要 | なし | selenium-chrome バックエンド。チャンネル単位のエントリ (58ch、2026-12-17、バックエンド API)。トップページへのエントリは削除した (2026-12-17)。読み込みが重いためページ load 戦略は eager (DOMContentLoaded) にしている (2026-12-17: normal だと goto が 45 秒タイムアウトし、画面追従と切替が止まった) |
 | TVer ライブ | https://tver.jp/live/ | 不要 | あり | selenium-chrome バックエンド。ライブ一覧ページ表示可 (各局のタブ、リアルタイム、配信予定の番組)。エピソードページで本編の DRM 動画が再生される (blob, 1280x720, currentTime が進む。15 秒のプリロール広告の後に本編)。ライブ番組の再生は DRM テストで確認 (下記「検証」参照) |
 | ABEMA (59チャンネル) | https://abema.tv/now-on-air/<id> | 不要 | あり | selenium-chrome バックエンド。チャンネル単位のエントリ (59ch、2026-12-15 のスナップショット。`https://abema.tv/timetable` の「チャンネル別」から取得)。編成は頻繁に変わるため、将来の更新が必要になる可能性がある。ABEMA NEWS チャンネルで DRM 再生を確認 (DRM テスト)。トップページのエントリは削除した。チャンネル名は短くしてある (「チャンネル」を除く) |
-| YouTube Live | https://www.youtube.com/feed/live | 不要 | なし | selenium-chrome バックエンド。`/feed/live` は空の応答 (サーバ側。ライブ配信の一覧が表示されない)。ページ自体は表示される |
-| NHK ONE（NHK G） | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。ページ表示可 (G 総合、現在放送中)。「NHK ONE アカウント登録のお願い」モーダルが出て、ログインなしでは動画なし。「ご利用にあたって」の確認 + ログインが必要 (利用者の作業)。EME は解決する。CEF では再生不可 (下記) |
-| NHK ONE（NHK E） | https://www.web.nhk/tv/e1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。ページ表示可 (Eテレ、現在放送中)。NHK G と同じく登録モーダルが出て、ログインが必要。EME は解決する |
+| YouTube Live | https://www.youtube.com/channel/UC4R8DWoMoI7CAwX8_LjQHig/livetab | 不要 | なし | selenium-chrome バックエンド。チャンネルのライブタブ (ライブ配信の一覧)。旧 `/feed/live` は空の応答だったため 2026-12-18 に変更 |
+| NHK ONE（NHK G） | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。ページ表示可 (G 総合、現在放送中)。「ご利用にあたって」の確認はドライバが自動で行い、<video> が現れる (2026-12-18)。ただしログインなしではストリームが読み込まれず再生されない (readyState 0)。「NHK ONE アカウント登録のお願い」モーダルが動画の上に表示される。再生にはログインが必要 (利用者の作業)。EME は解決する。CEF では再生不可 (下記) |
+| NHK ONE（NHK E） | https://www.web.nhk/tv/e1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。ページ表示可 (Eテレ、現在放送中)。NHK G と同じく確認はドライバが自動で行い <video> が現れるが、ログインなしでは再生されない。登録モーダルが出て、ログインが必要。EME は解決する |
 | TBS FREE | https://cu.tbs.co.jp/playlist/simul | 不要 | なし | selenium-chrome バックエンド。同時配信 (ライブ) ページ表示可 (TBS FREE ヘッダ、Live/Stream タブ、「LIVE 配信中」バッジ)。新 URL (利用者から教えてもらったもの) で確認 |
 | ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | selenium-chrome バックエンド。ページ表示可 (ヘッダ、検索、放送するボタン、トップナビ)。ライブ一覧ページ |
 | Twitch | https://www.twitch.tv/ | 不要 | なし | selenium-chrome バックエンドで再生可。フロントページ表示可 (ライブバッジ付きの配信)。CEF ではエラー #4000 (H.264 なし)。Servo バックエンドは実装済みだが非採用 (下記) |

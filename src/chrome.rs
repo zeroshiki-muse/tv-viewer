@@ -803,6 +803,20 @@ const REMOVE_CAMPAIGN_JS: &str = r#"return (() => {
 })()"#;
 
 /// Fill the player container via the function installed by
+/// True when a player settings (quality) menu is open: TVer's
+/// 画質 menu (its button reports aria-expanded, or a visible menu
+/// popup holds 画質 / 再生速度). Checked before the final Escape so
+/// a menu a hover opened is noticed and closed.
+const SETTINGS_MENU_OPEN_JS: &str = r#"return (() => {
+  const btn = document.querySelector('button[aria-label="画質を選択"]');
+  if (btn && btn.getAttribute('aria-expanded') === 'true') return true;
+  for (const m of document.querySelectorAll('[role="menu"], [role="listbox"]')) {
+    const r = m.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && /画質|再生速度/.test(m.textContent || '')) return true;
+  }
+  return false;
+})()"#;
+
 /// PLAYER_STATE_JS (so the in-page poller can re-apply it when the
 /// page replaces the video/container or resets its styles).
 const FILL_CONTAINER_JS: &str = r#"return window.__tvFillContainer ? window.__tvFillContainer() : {filled: false, reason: 'no-fill-fn'};"#;
@@ -968,10 +982,29 @@ fn clamp_hover(v: f64, max: f64) -> i64 {
 /// player's control bar lives) and wait briefly — but do NOT re-read
 /// the video first: the eval between hover and click lets hover-only
 /// controls (Twitch's mute button) hide again before the click lands.
+/// Move the mouse to the video's bottom-left corner (below the
+/// control-bar buttons, far from the settings button at the bar's
+/// right end and from the video's top-right). Call before any hover
+/// that targets the video: the straight-line path from the mouse's
+/// previous position (wherever the user or the previous service's
+/// driver left it) to the video centre can cross the settings
+/// (gear / 画質) button — on TVer that opens the settings menu.
+/// Approaching from the bottom-left keeps the whole path away from
+/// the top-right and the right end of the control bar.
+async fn drv_hover_video_safe_entry(d: &WebDriver, video: &VideoInfo) {
+    if !video.exists {
+        return;
+    }
+    let wx = clamp_hover(video.cx - video.w / 2.0 + 20.0, video.iw);
+    let wy = clamp_hover(video.cy + video.h / 2.0 - 20.0, video.ih);
+    drv_hover(d, wx, wy).await;
+}
+
 async fn drv_hover_at_video(d: &WebDriver, video: &VideoInfo) {
     if !video.exists {
         return;
     }
+    drv_hover_video_safe_entry(d, video).await;
     drv_hover(d, clamp_hover(video.cx, video.iw), clamp_hover(video.cy, video.ih)).await;
     let by = clamp_hover(video.cy + video.h / 2.0 - 15.0, video.ih);
     drv_hover(d, clamp_hover(video.cx, video.iw), by).await;
@@ -1012,13 +1045,99 @@ async fn drv_reveal_controls(d: &WebDriver) -> VideoInfo {
         // already at fires no mousemove event, so the controls
         // would never appear; the second move (to the video's
         // bottom edge, where the player's control bar lives)
-        // guarantees a real mousemove.
+        // guarantees a real mousemove. The safe-entry move first
+        // routes the mouse via the video's bottom-left corner so
+        // its path never crosses the settings button (see
+        // drv_hover_video_safe_entry).
+        drv_hover_video_safe_entry(d, &video).await;
         drv_hover(d, clamp_hover(video.cx, video.iw), clamp_hover(video.cy, video.ih)).await;
         let by = clamp_hover(video.cy + video.h / 2.0 - 15.0, video.ih);
         drv_hover(d, clamp_hover(video.cx, video.iw), by).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     drv_main_video(d).await
+}
+
+/// Click a <button> by its exact visible text (JS click, so it
+/// does not move the mouse). Returns true when a matching button
+/// was found and clicked.
+async fn nhk_click_text(d: &WebDriver, text: &str) -> bool {
+    let js = format!(
+        "return ((txt) => {{ const b = Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').trim() === txt); if (!b) return 'no-button'; b.click(); return 'clicked'; }})({text:?})"
+    );
+    match drv_eval(d, &js).await {
+        Ok(v) => {
+            let s = v.as_str().unwrap_or("");
+            log::info!("chrome: player driver: NHK click {text}: {s}");
+            s == "clicked"
+        }
+        Err(e) => {
+            log::info!("chrome: player driver: NHK click {text} failed: {e:#}");
+            false
+        }
+    }
+}
+
+/// Check the NHK usage-confirmation checkbox ("内容について確認
+/// しました"). The 用途 radio defaults to 世帯(個人)で, so it is
+/// not touched. Returns true when the box is checked afterwards.
+async fn nhk_check_usage_box(d: &WebDriver) -> bool {
+    const JS: &str = r#"return (() => {
+      const cb = Array.from(document.querySelectorAll('input[type=checkbox]')).find(c => {
+        const lab = c.closest('label');
+        return lab && (lab.textContent || '').includes('内容について確認しました');
+      });
+      if (!cb) return 'no-checkbox';
+      if (!cb.checked) { cb.click(); return 'checkbox-clicked'; }
+      return 'checkbox-already';
+    })()"#;
+    match drv_eval(d, JS).await {
+        Ok(v) => {
+            let s = v.as_str().unwrap_or("");
+            log::info!("chrome: player driver: NHK usage checkbox: {s}");
+            s == "checkbox-clicked" || s == "checkbox-already"
+        }
+        Err(e) => {
+            log::info!("chrome: player driver: NHK usage checkbox failed: {e:#}");
+            false
+        }
+    }
+}
+
+/// NHK ONE usage confirmation (no login): the NHK G/E pages show
+/// no <video> until this is done. Steps (all best effort):
+///  1. 「ご利用にあたって」を確認する
+///  2. サービスの利用を開始する (opens the dialog)
+///  3. check 内容について確認しました (用途 世帯(個人)で is the
+///     default and already selected)
+///  4. サービスの利用を開始する again (submits the dialog once
+///     the box is checked)
+/// After step 4 a <video> appears (paused, readyState 0) and the
+/// normal play steps take over. If the page already shows a video
+/// (confirmation remembered), or this is not an NHK page, this is
+/// a no-op. Login itself is the user's job; this only does the
+/// confirmation. Verified 2026-12-18 on NHK G and NHK E.
+async fn confirm_nhk_usage(d: &WebDriver) {
+    let on_nhk = drv_eval(d, "return location.hostname;")
+        .await
+        .map(|v| v.as_str().unwrap_or("").contains("web.nhk"))
+        .unwrap_or(false);
+    if !on_nhk {
+        return;
+    }
+    if drv_main_video(d).await.exists {
+        return;
+    }
+    log::info!("chrome: player driver: NHK usage confirmation flow");
+    nhk_click_text(d, "「ご利用にあたって」を確認する").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    nhk_click_text(d, "サービスの利用を開始する").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    nhk_check_usage_box(d).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    nhk_click_text(d, "サービスの利用を開始する").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    log::info!("chrome: player driver: NHK usage confirmation flow done");
 }
 
 /// The player driver: after a channel switch, drive the page's own
@@ -1064,6 +1183,12 @@ async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
     // 0. Install the in-page state + resume poller.
     if drv_eval(&d, PLAYER_STATE_JS).await.is_err() {
         log::warn!("chrome: player driver: cannot install state script");
+        return;
+    }
+    // 0b. NHK ONE: no <video> exists until the usage confirmation
+    // is done, so run it before waiting for the video.
+    confirm_nhk_usage(&d).await;
+    if stale() {
         return;
     }
     // 1. Wait for the main video.
@@ -1348,7 +1473,10 @@ async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
     // while the mouse is idle).
     video = drv_main_video(&d).await;
     if video.exists {
-        drv_hover(&d, video.cx as i64, video.cy as i64).await;
+        // Safe-entry routing is inside drv_hover_at_video: the
+        // plain centre hover used to move the mouse straight from
+        // wherever it was, across the settings button.
+        drv_hover_at_video(&d, &video).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     // 4. Unmute via the player's unmute button.
@@ -1499,6 +1627,18 @@ async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
                 }
             }
         }
+    }
+    // TVer's settings (画質) menu opens if a hover crosses its
+    // button: if it is open now, log it and close it (the Escape
+    // below closes it; this check is what confirms whether the
+    // safe-entry routing kept it shut).
+    match drv_eval(&d, SETTINGS_MENU_OPEN_JS).await {
+        Ok(v) if v.as_bool().unwrap_or(false) => {
+            log::info!("chrome: player driver: settings menu open; closing it");
+            drv_escape(&d).await;
+        }
+        Ok(_) => {}
+        Err(e) => log::info!("chrome: player driver: settings-menu check failed: {e:#}"),
     }
     // Late popups (R-channel's campaign modal appears ~30 s after
     // load, long after the early dismiss step): Escape closes most
@@ -2803,11 +2943,21 @@ mod tests {
             ("nhkone", false),
         ];
         for (id, expect_play) in cases {
-            let w = config
-                .web
-                .iter()
-                .find(|w| w.id == id)
-                .unwrap_or_else(|| panic!("channel {id} not in channels.toml"));
+            // YouTube News entries are per-channel and rotate on
+            // refresh (youtube-news-<slug>): use the first one.
+            let w = if id == "youtube-news" {
+                config
+                    .web
+                    .iter()
+                    .find(|w| w.id.starts_with("youtube-news-"))
+                    .unwrap_or_else(|| panic!("no youtube-news-* channel in channels.toml"))
+            } else {
+                config
+                    .web
+                    .iter()
+                    .find(|w| w.id == id)
+                    .unwrap_or_else(|| panic!("channel {id} not in channels.toml"))
+            };
             eprintln!("=== autoplay check: {} {} ===", w.id, w.name);
             let ua = w.user_agent.as_deref().and_then(|spec| {
                 let def = default_user_agent().unwrap_or_default();

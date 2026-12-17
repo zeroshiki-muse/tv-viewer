@@ -1039,7 +1039,7 @@ genre = "スポーツ"
 [[web]]
 id = "youtube"
 name = "YouTube Live"
-url = "https://www.youtube.com/feed/live"
+url = "https://www.youtube.com/channel/UC4R8DWoMoI7CAwX8_LjQHig/livetab"
 backend = "selenium-chrome"
 
 [[web]]
@@ -1049,12 +1049,49 @@ url = "https://www.youtube.com/gaming"
 backend = "selenium-chrome"
 genre = "趣味"
 
+# BEGIN YOUTUBE-NEWS (auto-updated by チャンネル更新)
+
+# YouTube Live News channels (live now). Fetched on
+# チャンネル更新 from the Live tab's "ライブ配信中 - ニュース"
+# shelf; one entry per channel (the live video's watch
+# page). The lineup changes with the time of day.
+
 [[web]]
-id = "youtube-news"
-name = "YouTube Live ニュース"
-url = "https://www.youtube.com/news"
+id = "youtube-news-ntv-news"
+name = "日テレNEWS"
+url = "https://www.youtube.com/watch?v=M7BL8THCOss"
 backend = "selenium-chrome"
 genre = "ニュース"
+
+[[web]]
+id = "youtube-news-weathernews"
+name = "ウェザーニュース"
+url = "https://www.youtube.com/watch?v=etR7B0J4Knk"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-tbsnewsdig"
+name = "TBS NEWS DIG Powered by JNN"
+url = "https://www.youtube.com/watch?v=_tduswfJKkk"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-annnewsch"
+name = "ANNnewsCH"
+url = "https://www.youtube.com/watch?v=rM7OwJMgsWA"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-fnnnewsch"
+name = "FNNプライムオンライン"
+url = "https://www.youtube.com/watch?v=dfVK7ld38Ys"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+# END YOUTUBE-NEWS
 
 [[web]]
 id = "youtube-sports"

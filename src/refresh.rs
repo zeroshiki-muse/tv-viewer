@@ -139,6 +139,24 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
             notes.push("TBS FREE 失敗".to_string());
         }
     }
+    // YouTube Live News (per-channel entries from the Live tab).
+    match refresh_youtube_news(&mut backend) {
+        Ok((entries, names)) => {
+            if !entries.is_empty() {
+                new_text = replace_section(&new_text, "YOUTUBE-NEWS", &entries)
+                    .context("cannot replace YOUTUBE-NEWS section")?;
+            }
+            notes.push(format!(
+                "YouTube ニュース {}ch ({})",
+                names.len(),
+                names.join("、")
+            ));
+        }
+        Err(e) => {
+            log::warn!("refresh: YouTube ニュース failed: {e:#}");
+            notes.push("YouTube ニュース 失敗".to_string());
+        }
+    }
     backend.close();
     let _ = std::fs::remove_dir_all(&profile);
 
@@ -884,6 +902,175 @@ fn refresh_tbsfree(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)>
     Ok((entries, names))
 }
 
+/// YouTube channel slug from its href: "/@ntv_news" -> "ntv-news",
+/// "/channel/UCxxxx" -> "ucxxxx". ASCII alphanumerics only, lower
+/// case, other characters become a single '-'.
+fn yt_channel_slug(href: &str) -> String {
+    let raw = href.trim_start_matches('/').trim_start_matches('@');
+    let raw = raw.strip_prefix("channel/").unwrap_or(raw);
+    let mut out = String::new();
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// YouTube Live News channels, one entry per channel. Opens the
+/// YouTube Live tab, clicks the "ライブ配信中 - ニュース" (Live Now
+/// - News) shelf title, and takes the live news channels there
+/// (deduplicated by channel; the same channel appears in several
+/// shelves). The live lineup changes with the time of day, so this
+/// runs on チャンネル更新 like ABEMA / Rチャンネル (not a fixed
+/// list). Entry URL is the live video's watch page (a direct
+/// stream); the channel URL would need another click to reach the
+/// stream. Returns (channels.toml entries text, channel names).
+/// The ss= filter param is not hardcoded: the shelf-title click is
+/// what selects the shelf.
+fn refresh_youtube_news(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
+    const LIVETAB: &str = "https://www.youtube.com/channel/UC4R8DWoMoI7CAwX8_LjQHig/livetab";
+    const CLICK_NEWS_SHELF_JS: &str = r#"return (() => {
+      const shelf = Array.from(document.querySelectorAll('ytd-rich-shelf-renderer, ytd-shelf-renderer')).find(s => {
+        const t = s.querySelector('#title, .title');
+        return t && (t.textContent || '').includes('ライブ配信中 - ニュース');
+      });
+      if (!shelf) return 'no-shelf';
+      const a = shelf.querySelector('a#title, a.title, #title a');
+      if (!a) return 'no-title-link';
+      a.click(); return 'clicked';
+    })()"#;
+    // One row per live item: [channel name, channel href, video href].
+    const NEWS_ITEMS_JS: &str = r#"return Array.from(document.querySelectorAll('ytd-rich-item-renderer')).map(it => {
+      const ch = it.querySelector('ytd-channel-name a');
+      const v = it.querySelector('a#video-title-link');
+      return [ch ? (ch.textContent || '').trim() : '', ch ? ch.getAttribute('href') || '' : '', v ? v.getAttribute('href') || '' : ''];
+    }).filter(r => r[0] && r[1] && r[2])"#;
+    // Same rows, but only from the news shelf on the current page
+    // (fallback when the shelf-title click does not navigate).
+    const NEWS_SHELF_ITEMS_JS: &str = r#"return (() => {
+      const shelf = Array.from(document.querySelectorAll('ytd-rich-shelf-renderer, ytd-shelf-renderer')).find(s => {
+        const t = s.querySelector('#title, .title');
+        return t && (t.textContent || '').includes('ライブ配信中 - ニュース');
+      });
+      if (!shelf) return [];
+      return Array.from(shelf.querySelectorAll('ytd-rich-item-renderer')).map(it => {
+        const ch = it.querySelector('ytd-channel-name a');
+        const v = it.querySelector('a#video-title-link');
+        return [ch ? (ch.textContent || '').trim() : '', ch ? ch.getAttribute('href') || '' : '', v ? v.getAttribute('href') || '' : ''];
+      }).filter(r => r[0] && r[1] && r[2]);
+    })()"#;
+    backend.navigate(LIVETAB, None);
+    wait_page(backend, LIVETAB)?;
+    // Poll for the shelf (YouTube renders asynchronously), then click it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let clicked = loop {
+        let v = backend
+            .eval(CLICK_NEWS_SHELF_JS, Duration::from_secs(30))
+            .context("YouTube news shelf click failed")?;
+        let s = v.as_str().unwrap_or("").to_string();
+        if s == "clicked" || std::time::Instant::now() >= deadline {
+            break s;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    // Parse [name, channel href, video href] rows from an eval value.
+    let parse_rows = |v: &serde_json::Value| -> Vec<(String, String, String)> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| {
+                        let row = x.as_array()?;
+                        let name = row.first()?.as_str()?.to_string();
+                        let ch_href = row.get(1)?.as_str()?.to_string();
+                        let v_href = row.get(2)?.as_str()?.to_string();
+                        if name.is_empty() || ch_href.is_empty() || v_href.is_empty() {
+                            None
+                        } else {
+                            Some((name, ch_href, v_href))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // After the click the filtered view loads: poll its items.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    if clicked == "clicked" {
+        loop {
+            let v = backend
+                .eval(NEWS_ITEMS_JS, Duration::from_secs(30))
+                .context("YouTube news items eval failed")?;
+            rows = parse_rows(&v);
+            if !rows.is_empty() || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+    if rows.is_empty() {
+        // Fallback: take the news shelf's items from the livetab page.
+        let v = backend
+            .eval(NEWS_SHELF_ITEMS_JS, Duration::from_secs(30))
+            .context("YouTube news shelf items eval failed")?;
+        rows = parse_rows(&v);
+    }
+    if rows.is_empty() {
+        anyhow::bail!("no YouTube Live News channels found (shelf click: {clicked})");
+    }
+    // Deduplicate by channel (first live video wins).
+    let mut seen: Vec<String> = Vec::new();
+    let mut items: Vec<(String, String, String)> = Vec::new();
+    for (name, ch_href, v_href) in rows {
+        if seen.contains(&ch_href) {
+            continue;
+        }
+        seen.push(ch_href.clone());
+        items.push((name, ch_href, v_href));
+    }
+    // Section header comment: the refresh replaces everything
+    // between the BEGIN/END markers, so the comment must be part
+    // of the generated output (see refresh_tver).
+    let mut entries = String::new();
+    entries.push_str("# YouTube Live News channels (live now). Fetched on\n");
+    entries.push_str("# チャンネル更新 from the Live tab's \"ライブ配信中 - ニュース\"\n");
+    entries.push_str("# shelf; one entry per channel (the live video's watch\n");
+    entries.push_str("# page). The lineup changes with the time of day.\n");
+    entries.push('\n');
+    let mut names = Vec::new();
+    for (name, ch_href, v_href) in &items {
+        let slug = yt_channel_slug(ch_href);
+        if slug.is_empty() {
+            continue;
+        }
+        let video_id = v_href
+            .split("v=")
+            .nth(1)
+            .map(|s| s.split('&').next().unwrap_or(""))
+            .unwrap_or("");
+        if video_id.is_empty() {
+            continue;
+        }
+        let id = format!("youtube-news-{slug}");
+        let url = format!("https://www.youtube.com/watch?v={video_id}");
+        entries.push_str("[[web]]\n");
+        entries.push_str(&format!("id = {:?}\n", id));
+        entries.push_str(&format!("name = {}\n", toml_str(name)));
+        entries.push_str(&format!("url = {}\n", toml_str(&url)));
+        entries.push_str("backend = \"selenium-chrome\"\n");
+        entries.push_str("genre = \"ニュース\"\n");
+        entries.push('\n');
+        names.push(name.clone());
+    }
+    if names.is_empty() {
+        anyhow::bail!("no YouTube Live News channels with a usable video URL");
+    }
+    Ok((entries, names))
+}
+
 /// Replace the auto-updated section `name` in `text` with `entries`.
 /// Sections are delimited by `# BEGIN <name>` / `# END <name>` marker
 /// comments. Errors when the markers are missing.
@@ -1049,6 +1236,16 @@ mod tests {
         assert_eq!(tver_id("テレ東系"), "tver-txtv");
         assert_eq!(tver_id("フジ系"), "tver-fuji");
         assert_eq!(tver_id("tvk"), "tver-tvk");
+    }
+
+    #[test]
+    fn yt_channel_slug_rules() {
+        assert_eq!(yt_channel_slug("/@ntv_news"), "ntv-news");
+        assert_eq!(yt_channel_slug("/@weathernews"), "weathernews");
+        assert_eq!(yt_channel_slug("/@ANNnewsCH"), "annnewsch");
+        assert_eq!(yt_channel_slug("/@tbsnewsdig"), "tbsnewsdig");
+        assert_eq!(yt_channel_slug("/channel/UCXRlIK3Cw_TJIQC5kSJJQMg"), "ucxrlik3cw-tjiqc5ksjjqmg");
+        assert_eq!(yt_channel_slug("/@FNNnewsCH"), "fnnnewsch");
     }
 
     #[test]
