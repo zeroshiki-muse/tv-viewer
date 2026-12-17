@@ -459,7 +459,8 @@ fn genre_name(name: &str) -> (Option<&'static str>, String) {
 /// program titles in order, e.g. "鉄道ひとり旅 女子鉄編 真岡鐵道",
 /// "Episode 3"). Creating per-channel entries from the alt would
 /// name channels after programs that change hourly, so no entries
-/// are created from the tiles; the single Rチャンネル TV entry stays.
+/// are created from the tiles; the top-page entry was removed
+/// 2026-12-17 (per-channel entries from the API cover all 58).
 /// Rチャンネル TV channels from the backend API the TV page itself
 /// loads (rchannel_all_ages_entries + rchannel_age_entries): the
 /// genre <select> does not re-filter via automation (JS value set,

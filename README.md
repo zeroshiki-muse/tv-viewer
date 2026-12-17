@@ -289,11 +289,11 @@ CEF の場合はマウス/キーボード操作もページに渡し (再生ボ�
 受け取り 1seg と同じ cpal 出力から出す。映像と音声の同期は
 Chromium 内で行われる。
 
-`channels.toml` の `[[web]]` に一覧がある (135エントリ。ライブページ優先: 8サービス + ABEMA 59チャンネル + Rチャンネル 58チャンネル):
+`channels.toml` の `[[web]]` に一覧がある (134エントリ。ライブページ優先: 8サービス + ABEMA 59チャンネル + Rチャンネル 58チャンネル):
 
 | チャンネル | URL | ログイン | DRM (Widevine) | 確認結果 (2026-12-15, Xvfb) |
 | --- | --- | --- | --- | --- |
-| Rチャンネル | https://channel.rakuten.co.jp/ | 不要 | なし | selenium-chrome バックエンド。ライブ一覧ページ表示可 (日テレNEWS 12/15 17:00-18:00、視聴するボタン、チャンネル一覧)。大きな楽天広告モーダルが中央を覆う。読み込みが重いためページ load 戦略は eager (DOMContentLoaded) にしている (2026-12-17: normal だと goto が 45 秒タイムアウトし、画面追従と切替が止まった)。58チャンネル (2026-12-17、バックエンド API) あり、トップページがライブ一覧 |
+| Rチャンネル (58チャンネル) | https://channel.rakuten.co.jp/tv?channel=<id> | 不要 | なし | selenium-chrome バックエンド。チャンネル単位のエントリ (58ch、2026-12-17、バックエンド API)。トップページへのエントリは削除した (2026-12-17)。読み込みが重いためページ load 戦略は eager (DOMContentLoaded) にしている (2026-12-17: normal だと goto が 45 秒タイムアウトし、画面追従と切替が止まった) |
 | TVer ライブ | https://tver.jp/live/ | 不要 | あり | selenium-chrome バックエンド。ライブ一覧ページ表示可 (各局のタブ、リアルタイム、配信予定の番組)。エピソードページで本編の DRM 動画が再生される (blob, 1280x720, currentTime が進む。15 秒のプリロール広告の後に本編)。ライブ番組の再生は DRM テストで確認 (下記「検証」参照) |
 | ABEMA (59チャンネル) | https://abema.tv/now-on-air/<id> | 不要 | あり | selenium-chrome バックエンド。チャンネル単位のエントリ (59ch、2026-12-15 のスナップショット。`https://abema.tv/timetable` の「チャンネル別」から取得)。編成は頻繁に変わるため、将来の更新が必要になる可能性がある。ABEMA NEWS チャンネルで DRM 再生を確認 (DRM テスト)。トップページのエントリは削除した。チャンネル名は短くしてある (「チャンネル」を除く) |
 | YouTube Live | https://www.youtube.com/feed/live | 不要 | なし | selenium-chrome バックエンド。`/feed/live` は空の応答 (サーバ側。ライブ配信の一覧が表示されない)。ページ自体は表示される |
