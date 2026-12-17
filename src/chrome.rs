@@ -1352,7 +1352,7 @@ mod tests {
                 .filter(|w| {
                     matches!(
                         w.id.as_str(),
-                        "tver" | "abema-news" | "twitch" | "nhkone" | "nhkone-e"
+                        "tver-fuji" | "abema-news" | "twitch" | "nhkone" | "nhkone-e"
                     )
                 })
                 .collect();
@@ -1412,7 +1412,7 @@ mod tests {
             // Live, TBS FREE, ニコニコ生放送) and the other ABEMA
             // channels get the EME + landing check only.
             match w.id.as_str() {
-                "tver" => {
+                "tver-fuji" => {
                     // DRM playback is verified on a VOD episode (always
                     // available). The live list page is time-dependent:
                     // a /live/simul/<id> link can exist while the program

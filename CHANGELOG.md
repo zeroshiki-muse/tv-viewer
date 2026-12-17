@@ -9,6 +9,26 @@
   ブラウザウィンドウがデスクトップに表示されなくなった。
   `ChromeBackend::start_headless_with_profile` を新設し、
   `--headless=new` で起動する (再生用の Chrome は従来通り表示)。
+- TVer をチャンネルごとのエントリにした (src/refresh.rs、
+  channels.toml、src/chrome.rs)。`.ChannelTabs_officialIcon__* >
+  span` の aria-label (日テレ系、テレ朝系、TBS系、テレ東系、
+  フジ系) から取得し、各エントリはライブ一覧ページを開いて
+  ネットワークタブをクリックする (click_css)。タブのクリックで
+  実際にチャンネルが切り替わることを確認した (日テレ→テレビ朝日、
+  aria-selected も切り替わる)。件数は決め打ちしない (独立局が
+  増える可能性があるため)。DRM テストの代表 TVer チャンネルは
+  tver-fuji に変更した。
+- TBS FREE をチャンネル取得に対応させた (src/refresh.rs、
+  channels.toml)。`.sliderRefocus` の要素を全て取得し、
+  aria-label (チャンネル名) とリンクからエントリを作る (現在は
+  24時間ニュースのみ)。単一チャンネルの決め打ちはしない。
+  `<a>` は `.sliderRefocus` の子ではなく兄弟要素
+  (.title-card-title 内) にあるため、`closest('.title-card')`
+  経由で取得する (これが原因で最初は 0 件になっていた)。
+- `fetch_names` をポーリング化した (src/refresh.rs)。React
+  ページは描画が遅れるため、単発の eval では要素がまだ無く
+  0 件になることがある。30 秒まで 2 秒おきに再試行する
+  (Rチャンネルと同じ方式)。
 
 ## genre-channels を main にマージ + ジャンル判定の拡充 (2026-12-17)
 

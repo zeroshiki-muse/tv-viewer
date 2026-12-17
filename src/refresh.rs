@@ -20,14 +20,22 @@
 //!   from `div.chakra-skeleton > img` alt attributes. Channels have
 //!   no per-channel URL, so each entry gets `click_css` (the app opens
 //!   the TV page and clicks the channel tile).
-//! - TVer live, TBS FREE, NHK: channel names are extracted for the
-//!   summary only (their entry URLs are stable); the entries are not
-//!   rewritten.
+//! - TVer live: channel names from `.ChannelTabs_officialIcon__* >
+//!   span` aria-label (日テレ系, テレ朝系, TBS系, テレ東系, フジ系).
+//!   Each entry opens the live index page and clicks the network
+//!   tab (click_css); TVer has no stable per-channel URL (live URLs
+//!   are per-program and rotate). The count is not fixed:
+//!   independent stations may be added later.
+//! - TBS FREE: live channels from `.sliderRefocus` (aria-label =
+//!   channel name, inner link = the live page, e.g.
+//!   /live_event/simul-02). Currently only 24時間ニュース, but
+//!   the fetch is generic so future channels are picked up.
 //!
 //! The auto-updated sections of channels.toml are delimited by marker
 //! comments (`# BEGIN ABEMA ...` / `# END ABEMA`, and the same for
-//! RCHANNEL-TV). Everything outside the markers is left untouched
-//! (comments, user_agent, backend, genres, and the fixed entries).
+//! RCHANNEL-TV, TVER, TBSFREE). Everything outside the markers is
+//! left untouched (comments, user_agent, backend, genres, and the
+//! fixed entries).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -104,25 +112,28 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
             notes.push("Rチャンネル 失敗".to_string());
         }
     }
-    // TVer / TBS FREE / NHK: names only, for the summary.
-    for (label, url, js) in [
-        (
-            "TVer",
-            "https://tver.jp/live/",
-            r#"return Array.from(document.querySelectorAll('[class*="ChannelTabs_officialIcon"] > span')).map(s => s.getAttribute('aria-label'))"#,
-        ),
-        (
-            "TBS FREE",
-            "https://cu.tbs.co.jp/playlist/simul",
-            r#"return Array.from(document.querySelectorAll('.sliderRefocus')).map(s => s.getAttribute('aria-label'))"#,
-        ),
-    ] {
-        match fetch_names(&mut backend, url, js) {
-            Ok(names) => notes.push(format!("{label} {}ch ({})", names.len(), names.join("、"))),
-            Err(e) => {
-                log::warn!("refresh: {label} failed: {e:#}");
-                notes.push(format!("{label} 失敗"));
-            }
+    // TVer live channels (per-channel entries; click the tab).
+    match refresh_tver(&mut backend) {
+        Ok((entries, names)) => {
+            new_text = replace_section(&new_text, "TVER", &entries)
+                .context("cannot replace TVER section")?;
+            notes.push(format!("TVer {}ch ({})", names.len(), names.join("、")));
+        }
+        Err(e) => {
+            log::warn!("refresh: TVer failed: {e:#}");
+            notes.push("TVer 失敗".to_string());
+        }
+    }
+    // TBS FREE live channels (per-channel entries).
+    match refresh_tbsfree(&mut backend) {
+        Ok((entries, names)) => {
+            new_text = replace_section(&new_text, "TBSFREE", &entries)
+                .context("cannot replace TBSFREE section")?;
+            notes.push(format!("TBS FREE {}ch ({})", names.len(), names.join("、")));
+        }
+        Err(e) => {
+            log::warn!("refresh: TBS FREE failed: {e:#}");
+            notes.push("TBS FREE 失敗".to_string());
         }
     }
     backend.close();
@@ -138,21 +149,33 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
 }
 
 /// Navigate to `url` and run `js` (a sync script returning a JSON
-/// array of strings). Returns the strings.
+/// array of strings). Returns the strings. Polls up to 30 s for a
+/// non-empty result: these are React pages, so the elements may not
+/// exist right after the load event (the same pattern as
+/// refresh_rchannel). A single eval right after navigation can
+/// return an empty list even though the selector is right.
 fn fetch_names(backend: &mut ChromeBackend, url: &str, js: &str) -> Result<Vec<String>> {
     backend.navigate(url, None);
     wait_page(backend, url)?;
-    let v = backend
-        .eval(js, Duration::from_secs(30))
-        .with_context(|| format!("eval failed on {url}"))?;
-    let arr = v
-        .as_array()
-        .with_context(|| format!("eval on {url} did not return an array: {v}"))?;
-    Ok(arr
-        .iter()
-        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-        .filter(|s| !s.is_empty())
-        .collect())
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let v = backend
+            .eval(js, Duration::from_secs(30))
+            .with_context(|| format!("eval failed on {url}"))?;
+        let names: Vec<String> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !names.is_empty() || std::time::Instant::now() >= deadline {
+            return Ok(names);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 /// Wait until the driver's current URL is `url` (up to 60 s), or the
@@ -473,6 +496,126 @@ fn refresh_rchannel(backend: &mut ChromeBackend) -> Result<(String, usize)> {
     Ok((String::new(), names.len()))
 }
 
+/// TVer live channels: names from `.ChannelTabs_officialIcon__* >
+/// span` aria-label (e.g. 日テレ系, テレ朝系, TBS系, テレ東系,
+/// フジ系). Each entry opens the live index page and clicks the
+/// network tab (click_css); TVer has no stable per-channel URL
+/// (live URLs are per-program and rotate). The count is not fixed:
+/// independent stations may be added later, so the count is never
+/// asserted. Returns (channels.toml entries text, channel names).
+fn refresh_tver(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
+    let js = r#"return Array.from(document.querySelectorAll('[class*="ChannelTabs_officialIcon"] > span')).map(s => s.getAttribute('aria-label'))"#;
+    let names = fetch_names(backend, "https://tver.jp/live/", js)?;
+    if names.is_empty() {
+        anyhow::bail!("no TVer live channels found");
+    }
+    let mut entries = String::new();
+    for name in &names {
+        let id = tver_id(name);
+        let (genre, _) = genre_name(name);
+        entries.push_str("[[web]]\n");
+        entries.push_str(&format!("id = \"{id}\"\n"));
+        entries.push_str(&format!("name = \"{name}\"\n"));
+        entries.push_str("url = \"https://tver.jp/live/\"\n");
+        entries.push_str("backend = \"selenium-chrome\"\n");
+        entries.push_str("user_agent = \"windows-chrome\"\n");
+        // Click the network tab (the span holds the aria-label).
+        entries.push_str(&format!(
+            "click_css = \"span[aria-label=\\\"{name}\\\"]\"\n"
+        ));
+        if let Some(g) = genre {
+            entries.push_str(&format!("genre = \"{g}\"\n"));
+        }
+        entries.push('\n');
+    }
+    Ok((entries, names))
+}
+
+/// TVer channel id from the network name. Known networks get a
+/// short ASCII id; anything else (e.g. a future independent
+/// station) falls back to `tver-<name>`.
+fn tver_id(name: &str) -> String {
+    match name {
+        "日テレ系" => "tver-ntv".to_string(),
+        "テレ朝系" => "tver-tvasahi".to_string(),
+        "TBS系" => "tver-tbs".to_string(),
+        "テレ東系" => "tver-txtv".to_string(),
+        "フジ系" => "tver-fuji".to_string(),
+        _ => format!("tver-{name}"),
+    }
+}
+
+/// TBS FREE live channels: each `.sliderRefocus` element is a live
+/// channel (aria-label = channel name, inner link href = the live
+/// page, e.g. /live_event/simul-02). Currently only 24時間ニュース,
+/// but the fetch is generic so future channels are picked up (no
+/// hardcoded single channel). Returns (channels.toml entries text,
+/// channel names).
+fn refresh_tbsfree(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
+    // NOTE: the <a> is not inside .sliderRefocus; it lives in the
+    // sibling .title-card-title div, both under .card.title-card.
+    // (s.querySelector('a') is null, so the href came back empty.)
+    let js = r#"return Array.from(document.querySelectorAll('.sliderRefocus')).map(s => { const card = s.closest('.title-card'); const a = card ? card.querySelector('a[href]') : null; return [s.getAttribute('aria-label'), a ? a.getAttribute('href') : '']; })"#;
+    backend.navigate("https://cu.tbs.co.jp/playlist/simul", None);
+    wait_page(backend, "https://cu.tbs.co.jp/playlist/simul")?;
+    // Poll for a non-empty result (React renders asynchronously).
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let items: Vec<(String, String)> = loop {
+        let v = backend
+            .eval(js, Duration::from_secs(30))
+            .context("TBS FREE eval failed")?;
+        let items: Vec<(String, String)> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| {
+                        let pair = x.as_array()?;
+                        let name = pair.first()?.as_str()?.to_string();
+                        let href = pair.get(1)?.as_str()?.to_string();
+                        if name.is_empty() || href.is_empty() {
+                            None
+                        } else {
+                            Some((name, href))
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !items.is_empty() || std::time::Instant::now() >= deadline {
+            break items;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    if items.is_empty() {
+        anyhow::bail!("no TBS FREE live channels found (.sliderRefocus)");
+    }
+    let mut entries = String::new();
+    let mut names = Vec::new();
+    for (name, href) in &items {
+        // href is a site-relative path (e.g. /live_event/simul-02).
+        let url = if href.starts_with("http") {
+            href.clone()
+        } else {
+            format!("https://cu.tbs.co.jp{href}")
+        };
+        // id from the URL slug (e.g. simul-02 -> tbsfree-simul-02).
+        let slug = url.trim_end_matches('/').rsplit('/').next().unwrap_or("live");
+        let id = format!("tbsfree-{slug}");
+        let (genre, _) = genre_name(name);
+        entries.push_str("[[web]]\n");
+        entries.push_str(&format!("id = \"{id}\"\n"));
+        entries.push_str(&format!("name = \"{name}\"\n"));
+        entries.push_str(&format!("url = \"{url}\"\n"));
+        entries.push_str("backend = \"selenium-chrome\"\n");
+        if let Some(g) = genre {
+            entries.push_str(&format!("genre = \"{g}\"\n"));
+        }
+        entries.push('\n');
+        names.push(name.clone());
+    }
+    Ok((entries, names))
+}
+
 /// Replace the auto-updated section `name` in `text` with `entries`.
 /// Sections are delimited by `# BEGIN <name>` / `# END <name>` marker
 /// comments. Errors when the markers are missing.
@@ -618,6 +761,19 @@ mod tests {
     }
 
     #[test]
+    fn tver_id_mapping() {
+        // Known networks get a short ASCII id; anything else
+        // (e.g. a future independent station) falls back to
+        // `tver-<name>`. No channel-count assertion.
+        assert_eq!(tver_id("日テレ系"), "tver-ntv");
+        assert_eq!(tver_id("テレ朝系"), "tver-tvasahi");
+        assert_eq!(tver_id("TBS系"), "tver-tbs");
+        assert_eq!(tver_id("テレ東系"), "tver-txtv");
+        assert_eq!(tver_id("フジ系"), "tver-fuji");
+        assert_eq!(tver_id("tvk"), "tver-tvk");
+    }
+
+    #[test]
     fn wikipedia_response_is_anime_cases() {
         // A page whose wikitext has Infobox animanga/TVAnime.
         let anime = serde_json::json!({
@@ -675,4 +831,5 @@ mod tests {
         assert_eq!(out, "a\n# BEGIN ABEMA\n\nnew\n# END ABEMA\nb\n");
         assert!(replace_section(text, "MISSING", "x").is_err());
     }
+
 }

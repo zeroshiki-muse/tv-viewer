@@ -74,12 +74,15 @@ freq_mhz = 557.142857
 # frequently, so it has no fixed channel list — its top page (the
 # live list) is the entry (https://abema.tv/now-on-air does not
 # exist; verified 404 on 2026-12-15). TVer's live URLs are
-# per-program (tver.jp/live/simul/<id>, rotating), so the live index
-# page (tver.jp/live/) is the entry. Rチャンネル has 55 channels
-# (2026-12-01) addressed by numeric ?channel= IDs whose mapping is
-# not published, so its top page (the live list) is the entry.
-# TVer / ABEMA / NHK ONE use Widevine DRM. TBS FREE's entry is its
-# simulcast (live) page (cu.tbs.co.jp/playlist/simul).
+# per-program (tver.jp/live/simul/<id>, rotating), so each entry
+# opens the live index page (tver.jp/live/) and clicks the network
+# tab (click_css). Rチャンネル has 57 channels (全57チャンネル;
+# 5 age-restricted ones only in the その他 (年齢制限) tab)
+# addressed by numeric ?channel= IDs whose mapping is not
+# published, so its top page (the live list) is the entry.
+# TVer / ABEMA / NHK ONE use Widevine DRM. TBS FREE's live channels
+# are fetched from its simulcast page (cu.tbs.co.jp/playlist/simul);
+# currently only 24時間ニュース.
 # Per-site User-Agent spoofing (optional `user_agent` per [[web]]):
 # "windows-chrome" sends this engine's UA with the platform token
 # swapped to Windows 11 + Chrome (some sites reject Linux/Chrome UAs);
@@ -104,12 +107,51 @@ backend = "selenium-chrome"
 # the channel tile (click_css); channels have no per-channel URL.
 # END RCHANNEL-TV
 
+# BEGIN TVER (auto-updated by チャンネル更新)
+# TVer live channels. Each entry opens the live index page and
+# clicks the network tab (click_css); TVer has no stable
+# per-channel URL (live URLs are per-program and rotate).
+# The count is not fixed: independent stations may be added later.
 [[web]]
-id = "tver"
-name = "TVer ライブ"
+id = "tver-ntv"
+name = "日テレ系"
 url = "https://tver.jp/live/"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+click_css = "span[aria-label=\"日テレ系\"]"
+
+[[web]]
+id = "tver-tvasahi"
+name = "テレ朝系"
+url = "https://tver.jp/live/"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
+click_css = "span[aria-label=\"テレ朝系\"]"
+
+[[web]]
+id = "tver-tbs"
+name = "TBS系"
+url = "https://tver.jp/live/"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
+click_css = "span[aria-label=\"TBS系\"]"
+
+[[web]]
+id = "tver-txtv"
+name = "テレ東系"
+url = "https://tver.jp/live/"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
+click_css = "span[aria-label=\"テレ東系\"]"
+
+[[web]]
+id = "tver-fuji"
+name = "フジ系"
+url = "https://tver.jp/live/"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
+click_css = "span[aria-label=\"フジ系\"]"
+# END TVER
 
 # ABEMA channels (snapshot 2026-12-15, from https://abema.tv/timetable
 # via https://api.abema.io/v1/channels). The lineup changes often;
@@ -618,12 +660,16 @@ url = "https://www.web.nhk/tv/e1"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
 
+# BEGIN TBSFREE (auto-updated by チャンネル更新)
+# TBS FREE live channels. Each entry is one .sliderRefocus tile
+# (aria-label = channel name, link = the live page).
 [[web]]
-id = "tbsfree"
-name = "TBS FREE"
-url = "https://cu.tbs.co.jp/playlist/simul"
+id = "tbsfree-simul-02"
+name = "24時間ニュース"
+url = "https://cu.tbs.co.jp/live_event/simul-02"
 backend = "selenium-chrome"
 genre = "ニュース"
+# END TBSFREE
 
 [[web]]
 id = "niconico"
