@@ -152,6 +152,57 @@ ch23 テレ東 / ch24 テレ朝 / ch25 日テレ / ch26 NHK E / ch27 NHK G)。
 ドングルの周波数誤差 -75ppm の補正 (`指定周波数 = 中心周波数 × (1 - 75e-6)`) と
 GI 1/8 を受信側で適用する。
 
+## ジャンル
+
+画面上部の「ジャンル:」ドロップダウンで選んだジャンルだけがチャンネル
+リストに表示される。「すべて」(既定) では全チャンネルが表示される。
+ジャンルは `channels.toml` の各エントリの `genre` フィールドで決まり、
+ジャンルがないエントリ (1seg 全チャンネルなど) は「総合」になる。
+
+ジャンルの一覧は Rチャンネル TV (https://channel.rakuten.co.jp/tv) の
+ジャンルタブをベースにしている (2026-12-17 確認: ニュース／報道,
+スポーツ, 情報／ワイドショー, ドラマ, 音楽, バラエティ, 映画,
+アニメ／特撮, ドキュメンタリー／教養, 趣味／教育, キッズ,
+その他（年齢制限）; 「全57チャンネル」)。短い名前でサービスをまたいで
+共有する (例: ニュースは Rチャンネル ニュース／報道と YouTube Live
+News、アニメは Rチャンネル アニメ／特撮と ABEMA アニメ)。
+「その他（年齢制限）」は含めない。ゲーム / VTuber は
+ニコニコ生放送 / Twitch / YouTube Live のカテゴリ用に追加した。
+
+割り当て (`channels.toml`):
+- ゲーム: Twitch、ニコニコ生放送「ゲーム」
+  (https://live.nicovideo.jp/recent?tab=live)、「ニコ生ゲーム」
+  (https://site.live.nicovideo.jp/recent/namagame.html)、
+  YouTube Live ゲーム (https://www.youtube.com/gaming)。
+- VTuber: ニコニコ生放送「VTuber」
+  (https://live.nicovideo.jp/recent?tab=vtuber)。
+- ニュース: YouTube Live ニュース (https://www.youtube.com/news)。
+- スポーツ: YouTube Live スポーツ (https://www.youtube.com/sports)。
+- ドラマ: ABEMA の「ドラマ」「時代劇」を含むチャンネル。名前から
+  「ドラマ」を除く (「時代劇」は残す)。
+- アニメ: ABEMA の「アニメ」を含むチャンネル。名前から「アニメ」を除く。
+
+### チャンネル更新ボタン
+
+画面上部の「チャンネル更新」ボタンを押すと、サイトを Selenium
+(使い捨ての Chrome プロファイル) で開いてチャンネル名と ID を
+取得し、`channels.toml` の自動更新セクションを書き換えて再読み込み
+する。ABEMA は API (https://api.abema.io/v1/channels) から取得し、
+ドラマ／アニメのジャンルと名前短縮も適用する。Rチャンネル TV は
+番組タイトルしか取れないため (後述)、件数だけ報告する。TVer /
+TBS FREE / NHK はチャンネル名を抽出して結果に表示するだけ
+(URL は変わらないため書き換えない)。
+
+Rチャンネル TV の注意: `div.chakra-skeleton > img` の alt 属性は
+チャンネル名ではなく現在放送中の番組タイトルである
+(2026-12-17 確認: alt の一覧が番組表の番組タイトルと一致)。
+そのため Rチャンネル TV のチャンネルごとのエントリは alt からは
+作れない。チャンネルごとの切り替えは、エントリに `click_css`
+(CSS セレクタ) を書くと、ページを開いたあとその要素を
+Selenium でクリックして切り替える仕組み (src/chrome.rs) で対応
+している。安定したチャンネル名のセレクタが確認でき次第、
+チャンネルごとのエントリを作る。
+
 ## 音声モード
 
 二重音声 (主音声/副音声) の番組では、1つのステレオ AAC ストリームの

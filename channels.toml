@@ -99,6 +99,11 @@ name = "Rチャンネル"
 url = "https://channel.rakuten.co.jp/"
 backend = "selenium-chrome"
 
+# BEGIN RCHANNEL-TV (auto-updated by チャンネル更新)
+# Rチャンネル TV channels. Each entry opens the TV page and clicks
+# the channel tile (click_css); channels have no per-channel URL.
+# END RCHANNEL-TV
+
 [[web]]
 id = "tver"
 name = "TVer ライブ"
@@ -109,27 +114,31 @@ user_agent = "windows-chrome"
 # ABEMA channels (snapshot 2026-12-15, from https://abema.tv/timetable
 # via https://api.abema.io/v1/channels). The lineup changes often;
 # re-fetch to update. Each channel opens at now-on-air/<id>.
+# BEGIN ABEMA (auto-updated by チャンネル更新)
 
 [[web]]
 id = "abema-anime"
-name = "ABEMA アニメ"
+name = "ABEMA"
 url = "https://abema.tv/now-on-air/abema-anime"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "abema-anime-2"
-name = "ABEMA アニメ2"
+name = "ABEMA 2"
 url = "https://abema.tv/now-on-air/abema-anime-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "abema-anime-3"
-name = "ABEMA アニメ3"
+name = "ABEMA 3"
 url = "https://abema.tv/now-on-air/abema-anime-3"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "abema-news"
@@ -161,31 +170,35 @@ user_agent = "windows-chrome"
 
 [[web]]
 id = "special-plus-7"
-name = "アニメSPECIAL"
+name = "SPECIAL"
 url = "https://abema.tv/now-on-air/special-plus-7"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "anime-special-2"
-name = "アニメSPECIAL2"
+name = "SPECIAL2"
 url = "https://abema.tv/now-on-air/anime-special-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "anime-special-3"
-name = "アニメSPECIAL3"
+name = "SPECIAL3"
 url = "https://abema.tv/now-on-air/anime-special-3"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "anime-special-4"
-name = "アニメSPECIAL4"
+name = "SPECIAL4"
 url = "https://abema.tv/now-on-air/anime-special-4"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "jumpfesta"
@@ -203,80 +216,91 @@ user_agent = "windows-chrome"
 
 [[web]]
 id = "isekai-anime"
-name = "異世界・ファンタジーアニメ"
+name = "異世界・ファンタジー"
 url = "https://abema.tv/now-on-air/isekai-anime"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "isekai-anime-2"
-name = "異世界・ファンタジーアニメ2"
+name = "異世界・ファンタジー2"
 url = "https://abema.tv/now-on-air/isekai-anime-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "isekai-anime-3"
-name = "異世界・ファンタジーアニメ3"
+name = "異世界・ファンタジー3"
 url = "https://abema.tv/now-on-air/isekai-anime-3"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "isekai-anime-4"
-name = "異世界・ファンタジーアニメ4"
+name = "異世界・ファンタジー4"
 url = "https://abema.tv/now-on-air/isekai-anime-4"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "isekai-anime-5"
-name = "異世界・ファンタジーアニメ5"
+name = "異世界・ファンタジー5"
 url = "https://abema.tv/now-on-air/isekai-anime-5"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "lovecomedy-anime"
-name = "ラブコメアニメ"
+name = "ラブコメ"
 url = "https://abema.tv/now-on-air/lovecomedy-anime"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "dailylife-anime"
-name = "日常・青春アニメ"
+name = "日常・青春"
 url = "https://abema.tv/now-on-air/dailylife-anime"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "late-night-anime"
-name = "深夜アニメ"
+name = "深夜"
 url = "https://abema.tv/now-on-air/late-night-anime"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "anime-live"
-name = "アニメLIVE"
+name = "LIVE"
 url = "https://abema.tv/now-on-air/anime-live"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "anime-live2"
-name = "アニメLIVE2"
+name = "LIVE2"
 url = "https://abema.tv/now-on-air/anime-live2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "anime-live3"
-name = "アニメLIVE3"
+name = "LIVE3"
 url = "https://abema.tv/now-on-air/anime-live3"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "chibimaruko"
@@ -301,17 +325,19 @@ user_agent = "windows-chrome"
 
 [[web]]
 id = "pokemon-1"
-name = "アニメ ポケットモンスター1"
+name = "ポケットモンスター1"
 url = "https://abema.tv/now-on-air/pokemon-1"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "pokemon-2"
-name = "アニメ ポケットモンスター2"
+name = "ポケットモンスター2"
 url = "https://abema.tv/now-on-air/pokemon-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "conan"
@@ -329,59 +355,67 @@ user_agent = "windows-chrome"
 
 [[web]]
 id = "family-anime-1"
-name = "ファミリーアニメ"
+name = "ファミリー"
 url = "https://abema.tv/now-on-air/family-anime-1"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "family-anime-2"
-name = "ファミリーアニメ2"
+name = "ファミリー2"
 url = "https://abema.tv/now-on-air/family-anime-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "family-anime-3"
-name = "ファミリーアニメ3"
+name = "ファミリー3"
 url = "https://abema.tv/now-on-air/family-anime-3"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "80s-anime-1"
-name = "なつかしアニメ80's"
+name = "なつかし80's"
 url = "https://abema.tv/now-on-air/80s-anime-1"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "90s-anime-1"
-name = "なつかしアニメ90's"
+name = "なつかし90's"
 url = "https://abema.tv/now-on-air/90s-anime-1"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "00s-anime-1"
-name = "なつかしアニメ00's"
+name = "なつかし00's"
 url = "https://abema.tv/now-on-air/00s-anime-1"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "アニメ"
 
 [[web]]
 id = "asia-drama"
-name = "韓国ドラマ"
+name = "韓国"
 url = "https://abema.tv/now-on-air/asia-drama"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "asia-drama-2"
-name = "韓国ドラマ2"
+name = "韓国2"
 url = "https://abema.tv/now-on-air/asia-drama-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "k-world"
@@ -392,17 +426,19 @@ user_agent = "windows-chrome"
 
 [[web]]
 id = "asia-drama-4"
-name = "韓国なつかしドラマ"
+name = "韓国なつかし"
 url = "https://abema.tv/now-on-air/asia-drama-4"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "chinese-drama"
-name = "中国ドラマ"
+name = "中国"
 url = "https://abema.tv/now-on-air/chinese-drama"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "asia-love-comedy"
@@ -424,34 +460,39 @@ name = "韓国時代劇"
 url = "https://abema.tv/now-on-air/asia-historical"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "drama"
-name = "ドラマ映画"
+name = "映画"
 url = "https://abema.tv/now-on-air/drama"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "drama-2"
-name = "ドラマ映画2"
+name = "映画2"
 url = "https://abema.tv/now-on-air/drama-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "drama-3"
-name = "海外ドラマ映画1"
+name = "海外映画1"
 url = "https://abema.tv/now-on-air/drama-3"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "drama-4"
-name = "国内ドラマ"
+name = "国内"
 url = "https://abema.tv/now-on-air/drama-4"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ドラマ"
 
 [[web]]
 id = "mahjong"
@@ -510,24 +551,40 @@ backend = "selenium-chrome"
 user_agent = "windows-chrome"
 
 [[web]]
-id = "boatrace"
-name = "BOATRACE"
-url = "https://abema.tv/now-on-air/boatrace"
-backend = "selenium-chrome"
-user_agent = "windows-chrome"
-
-[[web]]
 id = "keirin-auto"
 name = "競輪・オートレース"
 url = "https://abema.tv/now-on-air/keirin-auto"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
 
+# END ABEMA
+
 [[web]]
 id = "youtube"
 name = "YouTube Live"
 url = "https://www.youtube.com/feed/live"
 backend = "selenium-chrome"
+
+[[web]]
+id = "youtube-gaming"
+name = "YouTube Live ゲーム"
+url = "https://www.youtube.com/gaming"
+backend = "selenium-chrome"
+genre = "ゲーム"
+
+[[web]]
+id = "youtube-news"
+name = "YouTube Live ニュース"
+url = "https://www.youtube.com/news"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-sports"
+name = "YouTube Live スポーツ"
+url = "https://www.youtube.com/sports"
+backend = "selenium-chrome"
+genre = "スポーツ"
 
 [[web]]
 id = "nhkone"
@@ -556,7 +613,29 @@ url = "https://live.nicovideo.jp/"
 backend = "selenium-chrome"
 
 [[web]]
+id = "niconico-game"
+name = "ニコ生 ゲーム"
+url = "https://live.nicovideo.jp/recent?tab=live"
+backend = "selenium-chrome"
+genre = "ゲーム"
+
+[[web]]
+id = "niconico-namagame"
+name = "ニコ生ゲーム"
+url = "https://site.live.nicovideo.jp/recent/namagame.html"
+backend = "selenium-chrome"
+genre = "ゲーム"
+
+[[web]]
+id = "niconico-vtuber"
+name = "ニコ生 VTuber"
+url = "https://live.nicovideo.jp/recent?tab=vtuber"
+backend = "selenium-chrome"
+genre = "VTuber"
+
+[[web]]
 id = "twitch"
 name = "Twitch"
 url = "https://www.twitch.tv/"
 backend = "selenium-chrome"
+genre = "ゲーム"

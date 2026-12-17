@@ -23,6 +23,7 @@ mod app;
 mod audio;
 mod chrome;
 mod config;
+mod refresh;
 mod player;
 mod receiver;
 mod servo;
