@@ -203,6 +203,9 @@ pub struct ChromeState {
     /// X window id of the Chrome window, once the driver thread has
     /// found it (None while the window is not up yet).
     pub chrome_window: Option<u32>,
+    /// Navigation generation for the player driver: bumped on each
+    /// playback navigation; a drive task aborts when it changes.
+    pub drive_gen: u64,
 }
 
 enum ChromeCmd {
@@ -216,8 +219,8 @@ enum ChromeCmd {
         /// TV both have per-channel URLs — but the mechanism stays
         /// for future list pages.)
         click_css: Option<String>,
-        /// Install the auto-play + in-window fullscreen script
-        /// (AUTOPLAY_JS) after the navigation lands. True for
+        /// Drive the page's player controls after the navigation
+        /// lands (auto-play + in-window fullscreen). True for
         /// app-initiated channel switches; false for the channel
         /// refresh and tests, which only fetch data.
         autoplay: bool,
@@ -238,14 +241,6 @@ enum ChromeCmd {
     /// autoplay). Returns whether one was found and clicked.
     ClickVideo {
         reply: Sender<Result<bool>>,
-    },
-    /// Click the element matching a CSS selector (a WebDriver click,
-    /// i.e. a trusted user gesture). Used for multi-step interactions
-    /// (e.g. R-channel TV: click the genre <select>, then click an
-    /// <option>). Returns an error when the element is not found.
-    Click {
-        selector: String,
-        reply: Sender<Result<()>>,
     },
     /// Move/resize the Chrome window onto the egui video tile.
     /// (x, y, w, h) is the tile's screen rect in physical pixels;
@@ -348,9 +343,10 @@ impl ChromeBackend {
 
     /// Like `navigate`, but after the navigation lands, click the
     /// element matching `click_css` (a WebDriver click, i.e. a trusted
-    /// user gesture) and install the auto-play + in-window fullscreen
-    /// script (AUTOPLAY_JS). This is the channel-switch path: the
-    /// video starts playing and fills the Chrome window on its own.
+    /// user gesture) and drive the page's player controls (auto-play
+    /// + in-window fullscreen). This is the channel-switch path:
+    /// the video starts playing and fills the Chrome window on its
+    /// own.
     pub fn navigate_with_click(
         &self,
         url: &str,
@@ -430,23 +426,6 @@ impl ChromeBackend {
             .context("chrome click_video timed out")?
     }
 
-    /// Click the element matching a CSS selector (blocking, up to
-    /// `timeout`). A WebDriver click, i.e. a trusted user gesture.
-    /// Used for multi-step interactions (R-channel TV genre
-    /// <select>). Returns an error when the element is not found.
-    pub fn click_css(&self, selector: &str, timeout: Duration) -> Result<()> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Result<()>>();
-        self.tx
-            .send(ChromeCmd::Click {
-                selector: selector.to_string(),
-                reply: reply_tx,
-            })
-            .context("chrome driver thread is gone")?;
-        reply_rx
-            .recv_timeout(timeout)
-            .context("chrome click timed out")?
-    }
-
     /// Snapshot of the driver state (for the GUI status line).
     pub fn state(&self) -> ChromeState {
         self.state.lock().unwrap().clone()
@@ -522,10 +501,27 @@ fn free_port() -> u16 {
 ///   is stuck behind it.
 /// Services that already auto-play need no intervention: the
 /// script only calls play() when the video is paused.
-const AUTOPLAY_JS: &str = r#"return (() => {
+/// State the player driver reports in the page
+/// (`window.__tvAutoplay`), read by the autoplay test.
+/// `found` / `wasPaused` / `fullscreen` keep the old shape; the
+/// new fields say *how* playback and fullscreen were achieved
+/// (`playMethod`, `fullscreenMethod`), whether sound is on
+/// (`soundOn`), and whether a sidebar was closed.
+const PLAYER_STATE_JS: &str = r#"return (() => {
   if (window.__tvAutoplayInstalled) return 'already-installed';
   window.__tvAutoplayInstalled = true;
-  window.__tvAutoplay = {found: false, wasPaused: null, played: false, fullscreen: false};
+  window.__tvAutoplay = {found: false, wasPaused: null, played: false,
+    fullscreen: false, playMethod: null, fullscreenMethod: null,
+    soundOn: null, sidebarClosed: false, done: false};
+  // Whether the user has interacted with the page (click / key /
+  // touch). A pause after interaction is the user's own pause and
+  // is never resumed; a pause with no interaction is the page's
+  // doing (R-channel pauses a few seconds in) and may be resumed
+  // during startup.
+  let userInteracted = false;
+  ['click', 'keydown', 'touchstart', 'pointerdown'].forEach(ev =>
+    document.addEventListener(ev, () => { userInteracted = true; },
+      {capture: true, passive: true}));
   function mainVideo() {
     const vs = Array.from(document.querySelectorAll('video')).filter(v => {
       const r = v.getBoundingClientRect();
@@ -538,129 +534,983 @@ const AUTOPLAY_JS: &str = r#"return (() => {
     });
     return vs[0];
   }
-  // A transformed / filtered / contained ancestor becomes the
-  // containing block for position:fixed descendants, so the video
-  // would fill that ancestor instead of the viewport (Twitch's
-  // featured carousel item container has transform: matrix(...)).
-  // Neutralise those properties on the ancestors.
-  function clearContainingBlocks(v) {
+  // Fill the player container (video + its controls) so it covers
+  // the Chrome window. The container is the smallest ancestor of
+  // the main video that also holds the visible control buttons
+  // (fullscreen / play / mute), so the controls come along when it
+  // fills the window — filling the bare video stranded its
+  // controls behind it. Falls back to the video's parent, then
+  // the video itself. The video is sized to the container (100% /
+  // 100%, object-fit contain). A transformed / filtered /
+  // contained ancestor becomes the containing block for
+  // position:fixed descendants, so those properties are
+  // neutralised on the container's ancestors (Twitch's featured
+  // carousel item container has transform: matrix(...)).
+  // The container is also moved to be a direct child of <body>:
+  // inside the page it sits below the site header in the stacking
+  // order, so the header paints above the filled video even at
+  // z-index max; as a body child the z-index competes globally.
+  // Defined here (not only in the driver's fill call) so the
+  // poller below can re-apply it: the page (React, carousel, ...)
+  // may replace the video/container or reset its styles, which
+  // shrinks the video back.
+  window.__tvFillContainer = function() {
+    const v = mainVideo();
+    if (!v) return {filled: false, reason: 'no-video'};
+    const vr = v.getBoundingClientRect();
+    function contains(rect, x, y, w, h) {
+      return rect.x <= x + 1 && rect.y <= y + 1 &&
+        rect.x + rect.width >= x + w - 1 && rect.y + rect.height >= y + h - 1;
+    }
+    // Control buttons on or near the video (the player's own bar,
+    // not site navigation elsewhere on the page).
+    const btns = Array.from(document.querySelectorAll('button')).filter(b => {
+      const al = (b.getAttribute('aria-label') || '') + (b.getAttribute('title') || '');
+      if (!/全画面|フルスクリーン|再生|Play Video|ミュート|音声/.test(al)) return false;
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+      return cx >= vr.x - 10 && cx <= vr.x + vr.width + 10 &&
+        cy >= vr.y - 60 && cy <= vr.y + vr.height + 60;
+    });
+    let container = v;
     let el = v.parentElement;
-    while (el && el !== document.documentElement) {
-      const cs = getComputedStyle(el);
-      if (cs.transform !== 'none') el.style.setProperty('transform', 'none', 'important');
-      if (cs.filter !== 'none') el.style.setProperty('filter', 'none', 'important');
-      if (cs.perspective !== 'none') el.style.setProperty('perspective', 'none', 'important');
-      if (cs.contain !== 'none') el.style.setProperty('contain', 'none', 'important');
-      if (cs.willChange === 'transform' || cs.willChange === 'filter' || cs.willChange === 'perspective') el.style.setProperty('will-change', 'auto', 'important');
+    while (el && el !== document.body) {
+      const r = el.getBoundingClientRect();
+      const holdsVideo = contains(r, vr.x, vr.y, vr.width, vr.height);
+      const holdsBtns = btns.every(b => {
+        const br = b.getBoundingClientRect();
+        return contains(r, br.x, br.y, br.width, br.height);
+      });
+      if (holdsVideo && holdsBtns) { container = el; break; }
+      if (holdsVideo && r.height > vr.height + 40) { container = el; break; }
       el = el.parentElement;
     }
-  }
-  function fillsWindow(v) {
-    const r = v.getBoundingClientRect();
-    return r.width >= innerWidth - 2 && r.height >= innerHeight - 2;
-  }
-  function fillWindow(v) {
-    const st = v.style;
+    const st = container.style;
     st.setProperty('position', 'fixed', 'important');
     st.setProperty('left', '0', 'important');
     st.setProperty('top', '0', 'important');
     st.setProperty('width', '100vw', 'important');
     st.setProperty('height', '100vh', 'important');
-    st.setProperty('object-fit', 'contain', 'important');
     st.setProperty('z-index', '2147483647', 'important');
     st.setProperty('background', '#000', 'important');
     document.documentElement.style.setProperty('overflow', 'hidden', 'important');
     if (document.body) document.body.style.setProperty('overflow', 'hidden', 'important');
-    clearContainingBlocks(v);
-    // `fullscreen` is the visual state (the rect really fills the
-    // window), not just "the CSS was applied".
-    window.__tvAutoplay.fullscreen = fillsWindow(v);
-  }
-  // The video element the script is currently driving. When it
-  // changes (pre-roll ad -> main content, carousel slide, ...),
-  // the new element gets its own play() attempt.
-  let lastVideo = null;
-  let firstPlayedAt = 0;
-  let replays = 0;
-  // Whether the user has interacted with the page (click / key /
-  // touch). A pause after interaction is the user's own pause and
-  // is never resumed; a pause with no interaction is the page's
-  // doing (R-channel pauses a few seconds in) and may be resumed
-  // during startup. (currentTime does not discriminate: a paused
-  // live video sometimes keeps advancing to the live edge and
-  // sometimes freezes, so it cannot tell the two apart.)
-  let userInteracted = false;
-  ['click', 'keydown', 'touchstart', 'pointerdown'].forEach(ev =>
-    document.addEventListener(ev, () => { userInteracted = true; },
-      {capture: true, passive: true}));
-  function playMuted(v) {
-    v.muted = true;
-    let p = null;
-    try { p = v.play(); } catch (e) { window.__tvAutoplay.playErr = e.name; }
-    if (p && p.then) p.then(() => {
-      window.__tvAutoplay.played = true;
+    const vst = v.style;
+    vst.setProperty('width', '100%', 'important');
+    vst.setProperty('height', '100%', 'important');
+    vst.setProperty('object-fit', 'contain', 'important');
+    let p = container.parentElement;
+    while (p && p !== document.documentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.transform !== 'none') p.style.setProperty('transform', 'none', 'important');
+      if (cs.filter !== 'none') p.style.setProperty('filter', 'none', 'important');
+      if (cs.perspective !== 'none') p.style.setProperty('perspective', 'none', 'important');
+      if (cs.contain !== 'none') p.style.setProperty('contain', 'none', 'important');
+      if (cs.willChange === 'transform' || cs.willChange === 'filter' || cs.willChange === 'perspective') p.style.setProperty('will-change', 'auto', 'important');
+      p = p.parentElement;
+    }
+    // Move the container to be a direct child of <body>: inside the
+    // page it sits below the site header in the stacking order (the
+    // header paints above the filled video even at z-index max),
+    // while as a body child the z-index competes globally and the
+    // video truly covers the window. The node keeps its listeners
+    // and the video keeps playing (verified on Twitch); the poller
+    // below re-moves it if the page puts it back.
+    if (container.parentElement !== document.body) document.body.appendChild(container);
+    const r2 = v.getBoundingClientRect();
+    const fills = r2.width >= innerWidth - 2 && r2.height >= innerHeight - 2;
+    return {filled: true,
+      container: container.tagName + '.' + (container.className || '').toString().slice(0, 60),
+      videoRect: {w: Math.round(r2.width), h: Math.round(r2.height)}, fills};
+  };
+  // Resume poller + fill re-applier. The page may pause the video
+  // by itself a few seconds in (R-channel does this, freezing
+  // ~20 s behind the live edge). Resume only once the driver has
+  // confirmed playback, the user has not interacted, and within
+  // 30 s of first play (3 re-attempts). The fill is re-applied
+  // when the page replaces the video/container or resets its
+  // styles (Twitch's carousel and the Video.js pages do this),
+  // but only while the driver chose the container fill, so it
+  // never fights a user who left fullscreen another way.
+  let firstPlayedAt = 0, replays = 0;
+  setInterval(() => {
+    const a = window.__tvAutoplay;
+    if (a.played) {
       if (!firstPlayedAt) firstPlayedAt = Date.now();
-      setTimeout(() => { v.muted = false; }, 500);
-    }).catch(e => { window.__tvAutoplay.playErr = e.name; });
-  }
-  function tick() {
-    const v = mainVideo();
-    if (!v) return;
-    if (v !== lastVideo) {
-      lastVideo = v;
-      window.__tvAutoplay.played = false;
-      window.__tvAutoplay.fullscreen = false;
-      firstPlayedAt = 0;
-      replays = 0;
-    }
-    if (!window.__tvAutoplay.found) {
-      window.__tvAutoplay.found = true;
-      window.__tvAutoplay.wasPaused = v.paused;
-    }
-    if (v.paused && !window.__tvAutoplay.played) {
-      playMuted(v);
-      return;
-    }
-    if (v.paused && window.__tvAutoplay.played) {
-      // The page paused the video after it started (R-channel does
-      // this a few seconds in). Resume it only when the user has
-      // not interacted with the page: a pause after a click / key
-      // is the user's own pause and is never resumed. Bounded to
-      // 30 s after first play and 3 re-attempts.
-      if (!userInteracted && firstPlayedAt && Date.now() - firstPlayedAt < 30000 && replays < 3) {
+      const v = mainVideo();
+      if (v && v.paused && !userInteracted && Date.now() - firstPlayedAt < 30000 && replays < 3) {
         replays++;
-        // Live stream stuck behind the edge (R-channel pauses and
-        // freezes ~20 s behind it; play() alone does not resume
-        // it). Seek to the end of the buffered data (the live
-        // edge) first. Do NOT seek to seekable.end: for live MSE
-        // it is Infinity (2^32 here), which the browser may take
-        // literally and strand the video past all buffered data.
+        // Live stream stuck behind the edge: seek to the end of the
+        // buffered data (the live edge) first. Do NOT seek to
+        // seekable.end: for live MSE it is Infinity (2^32 here),
+        // which the browser may take literally and strand the video
+        // past all buffered data.
         if ((v.duration === Infinity || v.duration > 86400) && v.buffered && v.buffered.length) {
           try { v.currentTime = v.buffered.end(v.buffered.length - 1); } catch (e) {}
         }
-        playMuted(v);
+        v.muted = true;
+        const p = v.play();
+        if (p && p.then) p.then(() => { setTimeout(() => { v.muted = false; }, 500); }).catch(() => {});
       }
-      return;
     }
-    if (!v.paused) window.__tvAutoplay.played = true;
-    if (window.__tvAutoplay.played) {
-      // Re-apply while this video is the target: the page (React,
-      // carousel, ...) may re-apply a containing transform or
-      // replace the element, which would shrink the video back.
-      // play() is only ever called once per video element, so a
-      // user pause is never overridden by this polling.
-      if (!fillsWindow(v)) fillWindow(v);
-      else window.__tvAutoplay.fullscreen = true;
+    if (a.fullscreenMethod === 'css-container') {
+      const v = mainVideo();
+      if (v) {
+        const r = v.getBoundingClientRect();
+        const filled = document.querySelector('[style*="100vw"]');
+        const movedBack = filled && filled.parentElement !== document.body;
+        if (r.width < innerWidth - 2 || r.height < innerHeight - 2 || movedBack) {
+          window.__tvFillContainer();
+        }
+      }
     }
-  }
-  // Poll indefinitely (cheap: one video lookup and a rect per
-  // tick). The page may replace the video or re-apply a containing
-  // transform at any time, so the 90 s cap is gone; the poller
-  // dies with the page on channel switch.
-  setInterval(tick, 500);
-  tick();
+    // R-channel's campaign modal appears ~30 s after load, after the
+    // driver's early dismiss step; Escape does not dismiss it and
+    // its close control lives in a cross-origin iframe. Remove the
+    // overlay nodes when they show up (a no-op on other pages).
+    const camp = document.querySelector('[class*=Campaign_campaign]');
+    if (camp) camp.remove();
+    const campBg = document.querySelector('[class*=PopupBackground]');
+    if (campBg) campBg.remove();
+    // ABEMA's welcome modal gates playback and can appear well after
+    // the driver's early dismiss step: dismiss it ("あとで") whenever
+    // it shows up while the driver is still starting up. After
+    // startup (done) the user's own modal interactions are left
+    // alone. Skipping it also avoids the questionnaire, which the
+    // driver used to answer with dummy data.
+    if (!a.done) {
+      const later = Array.from(document.querySelectorAll('button')).find(b => {
+        const r = b.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        return (b.textContent || '').trim() === 'あとで';
+      });
+      if (later) later.click();
+    }
+  }, 500);
   return 'installed';
 })()"#;
+
+
+/// The largest <video> on the page (the main player), with its
+/// state and rect. The driver polls this while the page loads.
+const MAIN_VIDEO_JS: &str = r#"return (() => {
+  const vs = Array.from(document.querySelectorAll('video')).filter(v => {
+    const r = v.getBoundingClientRect();
+    return r.width > 100 && r.height > 100;
+  });
+  if (!vs.length) return {exists: false};
+  vs.sort((a, b) => {
+    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    return (rb.width * rb.height) - (ra.width * ra.height);
+  });
+  const v = vs[0];
+  const r = v.getBoundingClientRect();
+  return {exists: true, paused: v.paused, t: v.currentTime, d: v.duration,
+    rs: v.readyState, muted: v.muted,
+    x: r.x, y: r.y, w: r.width, h: r.height,
+    cx: r.x + r.width / 2, cy: r.y + r.height / 2,
+    iw: window.innerWidth, ih: window.innerHeight,
+    fsEl: document.fullscreenElement ? document.fullscreenElement.tagName : null};
+})()"#;
+
+/// ABEMA's free-viewing questionnaire (age + gender). It appears
+/// only sometimes (first visit / cleared profile). Answer it with
+/// a dummy adult profile (no account involved). Returns
+/// "answered", "no-submit" (dialog present but no submit button
+/// yet), or "no-dialog". The driver retries a few times; a
+/// "no-dialog" means there is nothing to answer.
+/// ABEMA's free-viewing questionnaire (age + gender). It appears
+/// only sometimes (first visit / cleared profile). Answer it with
+/// a dummy adult profile (no account involved). Returns:
+/// "answered", "opened" (clicked 視聴する; the dialog is not
+/// mounted yet — retry), "no-submit" (the questionnaire is open
+/// but its submit button is not there yet — retry), or
+/// "no-questionnaire" (no questionnaire dialog — stop). Only a
+/// dialog with an age input counts as the questionnaire; another
+/// dialog (e.g. the onboarding modal) is not it.
+const ABEMA_QUESTIONNAIRE_JS: &str = r#"return (() => {
+  const d0 = document.querySelector('[role=dialog], dialog');
+  const age0 = d0 && d0.querySelector('input[name=age]');
+  if (age0) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(age0, '30');
+    age0.dispatchEvent(new Event('input', {bubbles: true}));
+    const g = d0.querySelector('input[type=radio]');
+    if (g) g.click();
+    const go = Array.from(d0.querySelectorAll('button')).find(b => b.textContent.includes('回答して視聴する'));
+    if (go) { go.click(); return 'answered'; }
+    return 'no-submit';
+  }
+  const open = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '視聴する');
+  if (open) { open.click(); return 'opened'; }
+  return 'no-questionnaire';
+})()"#;
+
+/// Fill the player container (video + its controls) so it covers
+/// the Chrome window. The container is the smallest ancestor of
+/// the main video that also holds the visible control buttons
+/// (fullscreen / play / mute), so the controls come along when it
+/// fills the window — the old code filled the bare video and
+/// stranded its controls behind it. Falls back to the video's
+/// parent, then the video itself. The video is sized to the
+/// container (100% / 100%, object-fit contain). A transformed /
+/// filtered / contained ancestor becomes the containing block for
+/// position:fixed descendants, so those properties are neutralised
+/// on the container's ancestors (Twitch's featured carousel item
+/// container has transform: matrix(...)).
+/// Dismiss a modal by clicking any button whose aria-label or
+/// text is 閉じる/Close (the onboarding modal's close button does
+/// not always carry aria-label="閉じる"). A JS click is enough
+/// for dismissing a modal; the player buttons use WebDriver
+/// clicks. Returns what was clicked, or "no-close-button".
+const CLOSE_MODAL_JS: &str = r#"return (() => {
+  const btns = Array.from(document.querySelectorAll('button'));
+  const c = btns.find(b => (b.getAttribute('aria-label') || '').includes('閉じる') || b.textContent.trim() === '閉じる' || (b.getAttribute('aria-label') || '') === 'Close');
+  if (c) { c.click(); return 'clicked ' + (c.getAttribute('aria-label') || c.textContent.trim()); }
+  return 'no-close-button';
+})()"#;
+
+/// ABEMA's welcome modal has no 閉じる button: its dismiss action is
+/// a button whose text is exactly "あとで". (The modal gates playback
+/// until it is answered or dismissed.)
+const CLOSE_LATER_JS: &str = r#"return (() => {
+  const b = Array.from(document.querySelectorAll('button')).find(b => {
+    const r = b.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const cs = getComputedStyle(b);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    return (b.textContent || '').trim() === 'あとで';
+  });
+  if (!b) return 'no-later-button';
+  b.click();
+  return 'clicked あとで';
+})()"#;
+
+/// R-channel's campaign modal (SECTION.Campaign_campaign__FbZSL +
+/// DIV.PopupBackground): it appears ~30 s after load, Escape does
+/// not dismiss it, and its close control lives inside a
+/// cross-origin iframe, so there is no clickable close button in the
+/// top document. Remove the overlay nodes instead; the video
+/// underneath is untouched.
+const REMOVE_CAMPAIGN_JS: &str = r#"return (() => {
+  let n = 0;
+  const c = document.querySelector('[class*=Campaign_campaign]');
+  if (c) { c.remove(); n++; }
+  const bg = document.querySelector('[class*=PopupBackground]');
+  if (bg) { bg.remove(); n++; }
+  return 'removed:' + n;
+})()"#;
+
+/// Fill the player container via the function installed by
+/// PLAYER_STATE_JS (so the in-page poller can re-apply it when the
+/// page replaces the video/container or resets its styles).
+const FILL_CONTAINER_JS: &str = r#"return window.__tvFillContainer ? window.__tvFillContainer() : {filled: false, reason: 'no-fill-fn'};"#;
+
+/// The main <video> on the page, as seen by the player driver.
+#[derive(Clone, Copy, Default)]
+struct VideoInfo {
+    exists: bool,
+    paused: bool,
+    muted: bool,
+    rs: i64,
+    cx: f64,
+    cy: f64,
+    w: f64,
+    h: f64,
+    iw: f64,
+    ih: f64,
+    fs_el: bool,
+}
+
+impl VideoInfo {
+    fn none() -> Self {
+        Self::default()
+    }
+    /// Whether the video rect covers the viewport (in-window
+    /// fullscreen).
+    fn fills_window(&self) -> bool {
+        self.exists && self.iw > 0.0 && self.w >= self.iw - 2.0 && self.h >= self.ih - 2.0
+    }
+}
+
+/// Run a script in the page (30 s cap) and return its value.
+async fn drv_eval(d: &WebDriver, script: &str) -> Result<Value> {
+    let v = tokio::time::timeout(Duration::from_secs(30), d.execute(script, vec![]))
+        .await
+        .map_err(|_| anyhow::anyhow!("driver eval timed out"))??;
+    Ok(v.json().clone())
+}
+
+/// The main video's state (VideoInfo::none() when there is none
+/// or the eval fails).
+async fn drv_main_video(d: &WebDriver) -> VideoInfo {
+    match drv_eval(d, MAIN_VIDEO_JS).await {
+        Ok(v) => VideoInfo {
+            exists: v.get("exists").and_then(|x| x.as_bool()).unwrap_or(false),
+            paused: v.get("paused").and_then(|x| x.as_bool()).unwrap_or(true),
+            muted: v.get("muted").and_then(|x| x.as_bool()).unwrap_or(true),
+            rs: v.get("rs").and_then(|x| x.as_i64()).unwrap_or(0),
+            cx: v.get("cx").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            cy: v.get("cy").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            w: v.get("w").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            h: v.get("h").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            iw: v.get("iw").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            ih: v.get("ih").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            fs_el: v.get("fsEl").and_then(|x| x.as_str()).is_some(),
+        },
+        Err(_) => VideoInfo::none(),
+    }
+}
+
+/// WebDriver click on the element matching `selector` (a trusted
+/// user gesture, so it counts as user activation for autoplay).
+/// False when the element is not found, not interactable, or the
+/// click is intercepted — the caller falls through to the next
+/// method. No polling: the element must exist now.
+async fn drv_try_click(d: &WebDriver, selector: &str) -> bool {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        async {
+            let el = d.find(By::Css(selector)).await?;
+            el.click().await?;
+            Ok::<(), thirtyfour::error::WebDriverError>(())
+        },
+    )
+    .await
+    {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            log::info!("chrome: player driver: click {selector} failed: {e:#}");
+            false
+        }
+        Err(_) => {
+            log::info!("chrome: player driver: click {selector} timed out");
+            false
+        }
+    }
+}
+
+/// Last-resort playback: muted play() + unmute (the old path).
+/// Only for players with no clickable play button.
+async fn drv_js_play(d: &WebDriver) {
+    const JS_PLAY_JS: &str = "return (() => { const vs = Array.from(document.querySelectorAll('video')).filter(v => { const r = v.getBoundingClientRect(); return r.width > 100 && r.height > 100; }); if (!vs.length) return false; vs.sort((a, b) => { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return (rb.width * rb.height) - (ra.width * ra.height); }); const v = vs[0]; v.muted = true; const p = v.play(); if (p && p.then) p.then(() => { setTimeout(() => { v.muted = false; }, 500); }).catch(e => { window.__tvAutoplay.playErr = e.name; }); return true; })()";
+    let _ = drv_eval(d, JS_PLAY_JS).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+}
+
+/// Answer ABEMA's free-viewing questionnaire, if it is showing.
+/// Best effort; the dialog appears only sometimes. Retries while
+/// the dialog is opening ("opened") or its submit button is not
+/// there yet ("no-submit"); stops at once on "answered" or
+/// "no-questionnaire".
+async fn answer_abema_questionnaire(
+    d: &WebDriver,
+    state: &Arc<Mutex<ChromeState>>,
+    gen: u64,
+) -> bool {
+    let stale = || state.lock().unwrap().drive_gen != gen;
+    for _ in 0..3 {
+        match drv_eval(d, ABEMA_QUESTIONNAIRE_JS).await {
+            Ok(v) if v.as_str() == Some("answered") => {
+                log::info!("chrome: player driver: ABEMA questionnaire answered");
+                return true;
+            }
+            Ok(v) if v.as_str() == Some("no-questionnaire") => return false,
+            Ok(v) => {
+                log::info!("chrome: player driver: ABEMA questionnaire -> {v}");
+            }
+            Err(e) => {
+                log::info!("chrome: player driver: ABEMA questionnaire eval failed: {e:#}");
+                return false;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if stale() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Move the mouse to absolute viewport coordinates (a real mouse
+/// move, so CSS :hover player controls appear).
+async fn drv_hover(d: &WebDriver, x: i64, y: i64) {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        d.action_chain().move_to(x, y).perform(),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::info!("chrome: player driver: hover failed: {e:#}"),
+        Err(_) => log::info!("chrome: player driver: hover timed out"),
+    }
+}
+
+/// Hover the given video (centre, then its bottom edge where the
+/// player's control bar lives) and wait briefly — but do NOT re-read
+/// the video first: the eval between hover and click lets hover-only
+/// controls (Twitch's mute button) hide again before the click lands.
+async fn drv_hover_at_video(d: &WebDriver, video: &VideoInfo) {
+    if !video.exists {
+        return;
+    }
+    drv_hover(d, video.cx as i64, video.cy as i64).await;
+    let by = (video.cy + video.h / 2.0 - 15.0) as i64;
+    drv_hover(d, video.cx as i64, by).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+}
+
+/// Hover the main video's centre so hover-only player controls are
+/// mounted and visible, then re-read the video (the layout may have
+/// changed once the controls appear). Player controls may be absent
+/// from the DOM, or opacity: 0 / visibility: hidden, until the mouse
+/// hovers the video.
+/// Press Escape (a real key event): dismisses popups that appear
+/// after the early modal-dismiss step (R-channel's campaign modal
+/// shows up ~30 s in; its content lives in a cross-origin iframe
+/// with no clickable close button in the top document) and tutorial
+/// overlays (ABEMA).
+async fn drv_escape(d: &WebDriver) {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        async {
+            let body = d.find(By::Css("body")).await?;
+            body.send_keys(Key::Escape).await?;
+            Ok::<(), thirtyfour::error::WebDriverError>(())
+        },
+    )
+    .await
+    {
+        Ok(Ok(())) => log::info!("chrome: player driver: pressed Escape"),
+        Ok(Err(e)) => log::info!("chrome: player driver: Escape failed: {e:#}"),
+        Err(_) => log::info!("chrome: player driver: Escape timed out"),
+    }
+}
+
+async fn drv_reveal_controls(d: &WebDriver) -> VideoInfo {
+    let video = drv_main_video(d).await;
+    if video.exists {
+        // Two moves, not one: a move to the point the mouse is
+        // already at fires no mousemove event, so the controls
+        // would never appear; the second move (to the video's
+        // bottom edge, where the player's control bar lives)
+        // guarantees a real mousemove.
+        drv_hover(d, video.cx as i64, video.cy as i64).await;
+        let by = (video.cy + video.h / 2.0 - 15.0) as i64;
+        drv_hover(d, video.cx as i64, by).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    drv_main_video(d).await
+}
+
+/// The player driver: after a channel switch, drive the page's own
+/// player controls instead of calling video.play() directly.
+///
+/// Sequence (best effort; a failure at any step only logs, it never
+/// fails the channel switch):
+///  1. wait for the main <video> (up to 30 s);
+///  2. dismiss overlays (R-channel login prompt, ABEMA questionnaire
+///     + onboarding modal); overlays are dismissed a second time
+///     after the play attempts (ABEMA's welcome modal has an
+///     "あとで" button; R-channel's campaign overlay is removed —
+///     its close control lives in a cross-origin iframe).
+///  3. start playback by clicking the player's play button
+///     (WebDriver click = trusted user gesture, so sound is allowed);
+///     the mouse hovers the video first, since the controls may
+///     only appear on hover; fall back to clicking the video, then
+///     to muted play();
+///  4. unmute by clicking the player's unmute button (fall back to
+///     JS, allowed because a gesture already happened); the mouse
+///     hovers the video immediately before each click, with no eval
+///     in between (hover-only controls hide again otherwise);
+///  5. close the sidebar, if the player has a toggle for it;
+///  6. in-window fullscreen: if the video already fills the window,
+///     done; else hover to reveal the controls and try the player's
+///     fullscreen button — if it fires the Fullscreen API (whole
+///     monitor) leave it and fill the player container with CSS
+///     instead, so the video + its controls fill the Chrome window.
+///     The filled container is moved to be a direct child of <body>,
+///     so the site header cannot paint above it.
+///  7. late Escape: dismisses popups that appear after the early
+///     dismiss step (R-channel's campaign modal) and tutorial
+///     overlays.
+///
+/// Runs as a tokio task spawned from the Navigate handler, so the
+/// driver thread keeps following the tile while the player is
+/// driven. `gen` is the navigation generation: the task aborts as
+/// soon as a newer navigation starts (a channel switch makes the
+/// page it is driving go away).
+async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
+    let stale = || state.lock().unwrap().drive_gen != gen;
+    log::info!("chrome: player driver started (gen {gen})");
+    // 0. Install the in-page state + resume poller.
+    if drv_eval(&d, PLAYER_STATE_JS).await.is_err() {
+        log::warn!("chrome: player driver: cannot install state script");
+        return;
+    }
+    // 1. Wait for the main video.
+    let mut video = VideoInfo::none();
+    for _ in 0..30 {
+        if stale() {
+            log::info!("chrome: player driver aborted (new navigation)");
+            return;
+        }
+        video = drv_main_video(&d).await;
+        if video.exists {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if !video.exists {
+        log::info!("chrome: player driver: no video on this page");
+        let _ = drv_eval(&d, "window.__tvAutoplay.done = true; return true;").await;
+        return;
+    }
+    let was_paused = video.paused;
+    let _ = drv_eval(
+        &d,
+        &format!(
+            "window.__tvAutoplay.found = true; window.__tvAutoplay.wasPaused = {was_paused}; return true;"
+        ),
+    )
+    .await;
+    // 2. Dismiss overlays.
+    // R-channel login prompt: "ログインせずに今すぐ見る".
+    if drv_try_click(&d, "button[aria-label=\"次へ\"]").await {
+        log::info!("chrome: player driver: dismissed R-channel login prompt");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    if stale() {
+        return;
+    }
+    // ABEMA free-viewing questionnaire (age + gender). It appears
+    // only sometimes. It only exists on ABEMA, so skip it
+    // elsewhere. It can also appear after the onboarding modal is
+    // dismissed, so it is tried again below.
+    let on_abema = drv_eval(&d, "return location.hostname;")
+        .await
+        .map(|v| v.as_str().unwrap_or("").contains("abema.tv"))
+        .unwrap_or(false);
+    if on_abema {
+        answer_abema_questionnaire(&d, &state, gen).await;
+    }
+    if stale() {
+        return;
+    }
+    // Onboarding / promo modal close button (ABEMA welcome modal,
+    // ...). A JS click is enough to dismiss a modal; the player
+    // buttons below use WebDriver clicks.
+    if !drv_try_click(&d, "button[aria-label=\"閉じる\"]").await {
+        match drv_eval(&d, CLOSE_MODAL_JS).await {
+            Ok(v) => log::info!("chrome: player driver: modal dismiss -> {v}"),
+            Err(e) => log::info!("chrome: player driver: modal dismiss eval failed: {e:#}"),
+        }
+    }
+    match drv_eval(&d, CLOSE_LATER_JS).await {
+        Ok(v) => log::info!("chrome: player driver: later-dismiss -> {v}"),
+        Err(e) => log::info!("chrome: player driver: later-dismiss eval failed: {e:#}"),
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    if on_abema {
+        answer_abema_questionnaire(&d, &state, gen).await;
+    }
+    video = drv_main_video(&d).await;
+    if stale() {
+        return;
+    }
+    if on_abema {
+        // Answering the questionnaire remounts ABEMA's player: the
+        // video element the driver just read may be replaced, or
+        // not yet have data. Wait until the current video has data
+        // (readyState >= HAVE_CURRENT_DATA) before the play rounds
+        // act on it. Other services must not wait here: e.g. TBS
+        // FREE's video stays rs=0 until its play button is clicked.
+        for _ in 0..30 {
+            if stale() {
+                return;
+            }
+            if video.exists && video.rs >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            video = drv_main_video(&d).await;
+        }
+    }
+    // 3. Start playback via the player's play button. Two rounds:
+    // the stream may not be ready yet on the first attempt (ABEMA
+    // mounts the video before the stream loads, and the video
+    // auto-starts once it is ready), so a still-paused video gets
+    // one more try after a few seconds.
+    let mut play_method: Option<String> = if !video.paused {
+        Some("auto".to_string())
+    } else {
+        None
+    };
+    for round in 0..2 {
+        if !video.paused {
+            break;
+        }
+        if round == 1 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            video = drv_main_video(&d).await;
+            if !video.paused {
+                play_method = Some("auto".to_string());
+                break;
+            }
+        }
+        if stale() {
+            return;
+        }
+        for sel in [
+            "button[aria-label=\"Play Video\"]",
+            "button[aria-label=\"再生\"]",
+        ] {
+            if stale() {
+                return;
+            }
+            // The play button may only appear while the mouse hovers
+            // the video: hover first, then click.
+            video = drv_reveal_controls(&d).await;
+            if !video.paused {
+                play_method = Some("auto".to_string());
+                break;
+            }
+            if drv_try_click(&d, sel).await {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                video = drv_main_video(&d).await;
+                if !video.paused {
+                    play_method = Some(format!("button:{sel}"));
+                    break;
+                }
+            }
+        }
+        if video.paused {
+            // Click the video itself. A WebDriver click is a trusted
+            // gesture, and the topmost element at the video's centre
+            // receives it — so a big centre play button is clicked too.
+            if stale() {
+                return;
+            }
+            if click_first_video(&d).await.unwrap_or(false) {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                video = drv_main_video(&d).await;
+                if !video.paused {
+                    play_method = Some("video-click".to_string());
+                }
+            }
+        }
+        if video.paused {
+            // Last resort: muted play() + unmute (the old path). Kept
+            // only for players with no clickable play button.
+            if stale() {
+                return;
+            }
+            drv_js_play(&d).await;
+            video = drv_main_video(&d).await;
+            if !video.paused {
+                play_method = Some("js-play".to_string());
+            }
+        }
+    }
+    if video.paused {
+        // The video may auto-start once its stream loads (ABEMA
+        // does this after the questionnaire is answered: answering
+        // reloads the player, and the stream can take a minute to
+        // come back. A plain navigate() with no driver plays from
+        // ~9 s, so the wait is for the reload, not the first load).
+        // Give it a while before concluding it will not play.
+        for i in 0..30 {
+            if stale() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            video = drv_main_video(&d).await;
+            if !video.paused {
+                play_method = Some("auto".to_string());
+                break;
+            }
+            // The player may have remounted since the play rounds
+            // (ABEMA does this after the questionnaire): a play()
+            // aimed at the old element does nothing, so retry on
+            // the current element every ~15 s.
+            if i % 7 == 6 {
+                drv_js_play(&d).await;
+                video = drv_main_video(&d).await;
+                if !video.paused {
+                    play_method = Some("js-play".to_string());
+                    break;
+                }
+            }
+        }
+    }
+    // Modals can appear after the early dismiss step (ABEMA's
+    // welcome modal, R-channel's campaign modal): dismiss again now,
+    // and retry playing once if a modal was what kept the video
+    // paused.
+    if !drv_try_click(&d, "button[aria-label=\"閉じる\"]").await {
+        match drv_eval(&d, CLOSE_MODAL_JS).await {
+            Ok(v) => log::info!("chrome: player driver: late modal dismiss -> {v}"),
+            Err(e) => log::info!("chrome: player driver: late modal dismiss eval failed: {e:#}"),
+        }
+    }
+    match drv_eval(&d, CLOSE_LATER_JS).await {
+        Ok(v) => log::info!("chrome: player driver: late later-dismiss -> {v}"),
+        Err(e) => log::info!("chrome: player driver: late later-dismiss eval failed: {e:#}"),
+    }
+    match drv_eval(&d, REMOVE_CAMPAIGN_JS).await {
+        Ok(v) => log::info!("chrome: player driver: late campaign removal -> {v}"),
+        Err(e) => log::info!("chrome: player driver: late campaign removal eval failed: {e:#}"),
+    }
+    if on_abema {
+        answer_abema_questionnaire(&d, &state, gen).await;
+    }
+    if stale() {
+        return;
+    }
+    video = drv_main_video(&d).await;
+    if video.paused {
+        if click_first_video(&d).await.unwrap_or(false) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            video = drv_main_video(&d).await;
+            if !video.paused {
+                play_method = Some("video-click".to_string());
+            }
+        }
+        if video.paused {
+            drv_js_play(&d).await;
+            video = drv_main_video(&d).await;
+            if !video.paused {
+                play_method = Some("js-play".to_string());
+            }
+        }
+    }
+    if video.paused {
+        // The late dismiss may have unblocked the stream only now
+        // (ABEMA's welcome modal gates playback): give it a little
+        // longer before concluding it will not play.
+        for i in 0..15 {
+            if stale() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            video = drv_main_video(&d).await;
+            if !video.paused {
+                play_method = Some("auto".to_string());
+                break;
+            }
+            if i == 7 {
+                drv_js_play(&d).await;
+                video = drv_main_video(&d).await;
+                if !video.paused {
+                    play_method = Some("js-play".to_string());
+                    break;
+                }
+            }
+        }
+    }
+    if !video.paused {
+        let pm = play_method.clone().unwrap_or_else(|| "unknown".to_string());
+        let _ = drv_eval(
+            &d,
+            &format!("window.__tvAutoplay.played = true; window.__tvAutoplay.playMethod = {pm:?}; return true;"),
+        )
+        .await;
+        log::info!("chrome: player driver: playing via {pm}");
+    } else {
+        let play_err = drv_eval(&d, "return window.__tvAutoplay.playErr || null;")
+            .await
+            .ok();
+        log::warn!(
+            "chrome: player driver: video did not start playing (playErr={play_err:?})"
+        );
+    }
+    // Hover the video so the player's controls are mounted and
+    // visible before the unmute / sidebar / fullscreen steps
+    // (Twitch hides its control bar, including the mute button,
+    // while the mouse is idle).
+    video = drv_main_video(&d).await;
+    if video.exists {
+        drv_hover(&d, video.cx as i64, video.cy as i64).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    // 4. Unmute via the player's unmute button.
+    let mut sound_on = !video.muted;
+    if video.muted && !video.paused {
+        for sel in [
+            "button[aria-label=\"ミュートを解除する\"]",
+            "button[aria-label=\"音声をオンにする\"]",
+            // Twitch's mute toggle label differs by state:
+            // "ミュート（m）" when unmuted, "ミュート解除（m）" when
+            // muted. The wildcard matches both; the JS muted=false
+            // fallback alone does not stick (the player re-applies
+            // its own muted state), so the button is the only way.
+            "button[aria-label*=\"ミュート\"]",
+            ".vjs-mute-button",
+        ] {
+            if stale() {
+                return;
+            }
+            drv_hover_at_video(&d, &video).await;
+            if !video.muted {
+                sound_on = true;
+                break;
+            }
+            if drv_try_click(&d, sel).await {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                video = drv_main_video(&d).await;
+                if !video.muted {
+                    sound_on = true;
+                    break;
+                }
+            }
+        }
+        if video.muted {
+            // A user gesture already happened (the play click), so
+            // unmuting via JS is allowed.
+            match drv_eval(
+                &d,
+                "return (() => { const vs = Array.from(document.querySelectorAll('video')).filter(v => { const r = v.getBoundingClientRect(); return r.width > 100 && r.height > 100; }); if (!vs.length) return false; vs.sort((a, b) => { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return (rb.width * rb.height) - (ra.width * ra.height); }); vs[0].muted = false; return true; })()",
+            )
+            .await
+            {
+                Ok(v) => log::info!("chrome: player driver: JS unmute -> {v}"),
+                Err(e) => log::info!("chrome: player driver: JS unmute failed: {e:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            video = drv_main_video(&d).await;
+            sound_on = !video.muted;
+        }
+        let _ = drv_eval(
+            &d,
+            &format!("window.__tvAutoplay.soundOn = {sound_on}; return true;"),
+        )
+        .await;
+    }
+    // 5. Close the sidebar, if the player has a toggle for it.
+    let mut sidebar_closed = false;
+    for sel in [
+        "button[aria-label=\"サイドナビを折りたたむ\"]",
+        "button[aria-label=\"メニューを閉じる\"]",
+    ] {
+        if stale() {
+            return;
+        }
+        drv_hover_at_video(&d, &video).await;
+        if drv_try_click(&d, sel).await {
+            sidebar_closed = true;
+            log::info!("chrome: player driver: closed sidebar via {sel}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            break;
+        }
+    }
+    let _ = drv_eval(
+        &d,
+        &format!("window.__tvAutoplay.sidebarClosed = {sidebar_closed}; return true;"),
+    )
+    .await;
+    // 6. In-window fullscreen.
+    video = drv_main_video(&d).await;
+    log::info!(
+        "chrome: player driver: fullscreen check: video {}x{} viewport {}x{}",
+        video.w, video.h, video.iw, video.ih
+    );
+    let mut fs_method: Option<String> = None;
+    // Confirm twice: a single read can catch the video mid-layout
+    // (e.g. before an overlay is dismissed), which used to report
+    // "already-full" for a video that plainly was not.
+    let mut already_full = video.fills_window();
+    if already_full {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        video = drv_main_video(&d).await;
+        already_full = video.fills_window();
+        log::info!(
+            "chrome: player driver: fullscreen re-check: video {}x{} viewport {}x{} full={}",
+            video.w, video.h, video.iw, video.ih, already_full
+        );
+    }
+    if already_full {
+        // ABEMA fills the window once its modals are dismissed.
+        fs_method = Some("already-full".to_string());
+    } else {
+        // Hover to reveal the player's controls, then try its
+        // fullscreen button (hover before each attempt: the
+        // controls hide again a few seconds after the mouse
+        // stops moving).
+        for sel in [
+            "button[aria-label=\"全画面表示\"]",
+            "button[aria-label*=\"全画面\"]",
+            "button[aria-label*=\"フルスクリーン\"]",
+        ] {
+            if stale() {
+                return;
+            }
+            drv_hover_at_video(&d, &video).await;
+            if drv_try_click(&d, sel).await {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let after = drv_main_video(&d).await;
+                if after.fs_el {
+                    // The button called the Fullscreen API (whole
+                    // monitor): leave it and fill the player
+                    // container with CSS instead.
+                    log::info!("chrome: player driver: {sel} went monitor-fullscreen; leaving it");
+                    let _ = drv_eval(
+                        &d,
+                        "if (document.fullscreenElement) document.exitFullscreen(); return true;",
+                    )
+                    .await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                } else if after.fills_window() {
+                    fs_method = Some(format!("button:{sel}"));
+                }
+                break;
+            }
+        }
+        if fs_method.is_none() {
+            // CSS fill of the player container (video + controls),
+            // so the controls stay usable — the old code filled
+            // the bare video and stranded its controls behind it.
+            match drv_eval(&d, FILL_CONTAINER_JS).await {
+                Ok(v) => {
+                    log::info!("chrome: player driver: container fill -> {v}");
+                    if v.get("fills").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        fs_method = Some("css-container".to_string());
+                    }
+                }
+                Err(e) => {
+                    log::warn!("chrome: player driver: container fill failed: {e:#}");
+                }
+            }
+        }
+    }
+    // Late popups (R-channel's campaign modal appears ~30 s after
+    // load, long after the early dismiss step): Escape closes most
+    // modals and ABEMA's tutorial overlay.
+    drv_escape(&d).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    video = drv_main_video(&d).await;
+    let fullscreen = video.fills_window();
+    log::info!(
+        "chrome: player driver: final: video {}x{} viewport {}x{} fullscreen={}",
+        video.w, video.h, video.iw, video.ih, fullscreen
+    );
+    let fm = fs_method.clone().unwrap_or_else(|| "none".to_string());
+    let _ = drv_eval(
+        &d,
+        &format!("window.__tvAutoplay.fullscreen = {fullscreen}; window.__tvAutoplay.fullscreenMethod = {fm:?}; window.__tvAutoplay.done = true; return true;"),
+    )
+    .await;
+    log::info!(
+        "chrome: player driver done: played={} playMethod={:?} soundOn={} sidebarClosed={} fullscreen={} fullscreenMethod={:?}",
+        !video.paused,
+        play_method,
+        sound_on,
+        sidebar_closed,
+        fullscreen,
+        fs_method
+    );
+}
 
 
 fn driver_thread(
@@ -1087,26 +1937,20 @@ async fn run_driver(
                     }
                 }
                 // Auto-play + in-window fullscreen (playback
-                // navigations only). Best-effort: a failure here
-                // must not fail the channel switch, so errors are
-                // only logged, never stored in last_error.
+                // navigations only): drive the page's own player
+                // controls. Best-effort: a failure here must not
+                // fail the channel switch, so errors are only
+                // logged, never stored in last_error. The driver
+                // runs as a task, so the loop keeps following the
+                // tile while the player is driven; a newer
+                // navigation aborts it via the generation counter.
                 if autoplay && state.lock().unwrap().last_error.is_none() {
-                    match tokio::time::timeout(
-                        Duration::from_secs(10),
-                        d.execute(AUTOPLAY_JS, vec![]),
-                    )
-                    .await
-                    {
-                        Ok(Ok(v)) => {
-                            log::info!("chrome: autoplay script -> {}", v.json());
-                        }
-                        Ok(Err(e)) => {
-                            log::warn!("chrome: autoplay script failed: {e:#}");
-                        }
-                        Err(_) => {
-                            log::warn!("chrome: autoplay script timed out (10 s)");
-                        }
-                    }
+                    let gen = {
+                        let mut st = state.lock().unwrap();
+                        st.drive_gen += 1;
+                        st.drive_gen
+                    };
+                    tokio::spawn(drive_player(d.clone(), state.clone(), gen));
                 }
             }
             ChromeCmd::Eval { script, reply } => {
@@ -1157,25 +2001,6 @@ async fn run_driver(
                         {
                             Ok(r) => r,
                             Err(_) => Err(anyhow::anyhow!("click_video timed out (30 s)")),
-                        }
-                    }
-                };
-                let _ = reply.send(res);
-            }
-            ChromeCmd::Click { selector, reply } => {
-                let res = match &session {
-                    None => Err(anyhow::anyhow!("no Chrome session open")),
-                    Some(d) => {
-                        match tokio::time::timeout(
-                            Duration::from_secs(30),
-                            click_css_selector(d, &selector),
-                        )
-                        .await
-                        {
-                            Ok(r) => r,
-                            Err(_) => {
-                                Err(anyhow::anyhow!("click {selector} timed out (30 s)"))
-                            }
                         }
                     }
                 };
@@ -1335,20 +2160,31 @@ mod tests {
         }
     }
 
-    /// The auto-play script must stay self-contained (no
-    /// requestFullscreen: fullscreen is within the window, via CSS).
+    /// The player-driver scripts must stay self-contained (no
+    /// requestFullscreen: fullscreen is within the window).
     #[test]
-    fn autoplay_script_contents() {
-        assert!(AUTOPLAY_JS.contains("window.__tvAutoplay"));
-        assert!(AUTOPLAY_JS.contains(".play()"));
-        assert!(AUTOPLAY_JS.contains("100vw"));
-        assert!(AUTOPLAY_JS.contains("setInterval"));
+    fn player_driver_script_contents() {
+        assert!(PLAYER_STATE_JS.contains("window.__tvAutoplay"));
+        assert!(PLAYER_STATE_JS.contains("setInterval"));
+        assert!(PLAYER_STATE_JS.contains("__tvFillContainer"));
+        assert!(PLAYER_STATE_JS.contains("100vw"));
+        assert!(PLAYER_STATE_JS.contains("100vh"));
         assert!(
-            AUTOPLAY_JS.contains("clearContainingBlocks"),
-            "a transformed ancestor would contain the fixed video (Twitch carousel)"
+            PLAYER_STATE_JS.contains("getComputedStyle"),
+            "a transformed ancestor would contain the fixed container (Twitch carousel)"
         );
         assert!(
-            !AUTOPLAY_JS.contains("requestFullscreen"),
+            PLAYER_STATE_JS.contains("fullscreenMethod === 'css-container'"),
+            "the fill is re-applied only while the driver chose the container fill"
+        );
+        assert!(
+            !PLAYER_STATE_JS.contains("requestFullscreen"),
+            "fullscreen is within the window, not the Fullscreen API"
+        );
+        assert!(MAIN_VIDEO_JS.contains("querySelectorAll('video')"));
+        assert!(FILL_CONTAINER_JS.contains("__tvFillContainer"));
+        assert!(
+            !FILL_CONTAINER_JS.contains("requestFullscreen"),
             "fullscreen is within the window (CSS), not the Fullscreen API"
         );
     }
@@ -1911,10 +2747,10 @@ mod tests {
     /// chromedriver, and network; takes minutes. Run with:
     ///   xvfb-run -a cargo test --release -- --ignored chrome_autoplay
     /// Each channel is navigated via navigate_with_click (the
-    /// production path, which installs the autoplay script) and the
-    /// video state is observed: whether the service auto-plays on
-    /// its own (`was_paused`), whether playback was achieved, and
-    /// whether the video fills the window. Playback is asserted
+    /// production path, which drives the player's own buttons) and
+    /// the video state is observed: whether the service auto-plays
+    /// on its own (`was_paused`), whether playback was achieved,
+    /// and whether the video fills the window. Playback is asserted
     /// only where the entry page has a video that can play
     /// (Rチャンネル, ABEMA NEWS, TBS FREE, Twitch); TVer live,
     /// the YouTube Live hub, the ニコニコ生放送 list, and NHK ONE
@@ -1937,13 +2773,11 @@ mod tests {
         let mut failures: Vec<String> = Vec::new();
         let cases: [(&str, bool); 8] = [
             ("rchannel-101", true),
-            // TVer live is report-only: on 2026-12-17 ~21:30-22:10
-            // JST the live pages (ntv/cx/tbs) showed only a poster
-            // (no <video>, no play control in the DOM), and neither
-            // JS clicks nor a trusted WebDriver click on the poster
-            // mounted a player within 60 s. If a video appears, the
-            // script plays it; but there was nothing to play. VOD
-            // episode playback is covered by the DRM test.
+            // TVer live is report-only: outside simulcast hours
+            // the live pages show a poster <video> with a big 再生
+            // button but no content behind it, so playback cannot
+            // be confirmed at night. VOD episode playback is
+            // covered by the DRM test.
             ("tver-ntv", false),
             ("abema-news", true),
             ("tbsfree-simul-02", true),
@@ -1965,38 +2799,9 @@ mod tests {
             });
             backend.navigate_with_click(&w.url, ua.as_deref(), w.click_css.as_deref());
             wait_landing(&backend, &w.url);
-            if id == "abema-news" {
-                // ABEMA shows a free-viewing questionnaire (age +
-                // gender) before the player mounts. Answer it with
-                // a dummy adult profile (no account involved).
-                std::thread::sleep(Duration::from_secs(3));
-                let _ = backend.eval(
-                    r#"return (() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '視聴する'); if (b) b.click(); return !!b; })()"#,
-                    Duration::from_secs(30),
-                );
-                std::thread::sleep(Duration::from_secs(3));
-                let answered = backend
-                    .eval(
-                        r#"return (() => {
-                            const d = document.querySelector('[role=dialog], dialog');
-                            if (!d) return 'no-dialog';
-                            const age = d.querySelector('input[name=age]');
-                            if (age) {
-                                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                                setter.call(age, '30');
-                                age.dispatchEvent(new Event('input', {bubbles: true}));
-                            }
-                            const g = d.querySelector('input[type=radio]');
-                            if (g) g.click();
-                            const go = Array.from(d.querySelectorAll('button')).find(b => b.textContent.includes('回答して視聴する'));
-                            if (go) { go.click(); return 'answered'; }
-                            return 'no-submit';
-                        })()"#,
-                        Duration::from_secs(30),
-                    );
-                eprintln!("abema questionnaire: {answered:?}");
-                std::thread::sleep(Duration::from_secs(5));
-            }
+            // The ABEMA questionnaire (if any) is answered by
+            // the player driver itself (navigate_with_click
+            // spawns it); the test only observes the result.
             let budget = if expect_play {
                 Duration::from_secs(90)
             } else {
