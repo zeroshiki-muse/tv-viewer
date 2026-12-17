@@ -17,8 +17,9 @@
 # it). This reuses scripts/bundle_cef.sh, which copies the runtime from
 # $CEF_PATH (or ~/.local/share/cef) into target/release/ first; if the
 # CEF runtime is missing there, install fails with a clear message.
-# The Widevine CDM is bundled too, when /opt/google/chrome/WidevineCdm
-# exists (needed for DRM services; without it, DRM will not play).
+# The Widevine CDM is NOT copied at install time: install-cef leaves a
+# symlink to Chrome's WidevineCdm instead (falling back to the copy
+# staged in target/release/ by bundle_cef.sh when Chrome has none).
 # chromedriver (for the selenium-chrome backend) is NOT installed here;
 # install it separately (see the README).
 #
@@ -86,6 +87,12 @@ install: build check install-cef
 	[ -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/index.theme ] && gtk-update-icon-cache -f $(DESTDIR)$(PREFIX)/share/icons/hicolor || true
 
 # Bundle the CEF runtime next to the installed binary.
+# WidevineCdm is NEVER copied here: install a symlink to Chrome's copy
+# instead, so there is exactly one WidevineCdm on the system. Prefer the
+# canonical Chrome location (survives `cargo clean`); fall back to the
+# copy staged in target/release/ by bundle_cef.sh. An already-installed
+# copied directory is replaced by the symlink. `make uninstall` removes
+# the symlink only (rm -rf without a trailing slash never follows it).
 install-cef:
 	bash ./scripts/bundle_cef.sh
 	@for f in $(CEF_FILES); do \
@@ -96,9 +103,16 @@ install-cef:
 	@if [ -d target/release/locales ]; then \
 		cp -rf target/release/locales $(BINDIR)/; \
 	fi
-	@if [ -d target/release/WidevineCdm ]; then \
-		cp -rf target/release/WidevineCdm $(BINDIR)/; \
-		echo "Widevine CDM installed"; \
+	@if [ -d /opt/google/chrome/WidevineCdm ]; then \
+		rm -rf $(BINDIR)/WidevineCdm; \
+		ln -s /opt/google/chrome/WidevineCdm $(BINDIR)/WidevineCdm; \
+		echo "Widevine CDM symlinked to /opt/google/chrome/WidevineCdm (not copied)"; \
+	elif [ -d target/release/WidevineCdm ]; then \
+		rm -rf $(BINDIR)/WidevineCdm; \
+		ln -s $(abspath target/release/WidevineCdm) $(BINDIR)/WidevineCdm; \
+		echo "Widevine CDM symlinked to build tree (not copied)"; \
+	else \
+		echo "note: no Widevine CDM found (DRM services will not play)"; \
 	fi
 
 uninstall:

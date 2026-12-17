@@ -1234,6 +1234,31 @@ mod tests {
             !drm.is_empty(),
             "no selenium-chrome channels in channels.toml"
         );
+        // Light by default: only the representative channels (TVer VOD,
+        // ABEMA NEWS, Twitch, NHK ONE G/E). The full 67-channel EME
+        // sweep takes ~8 min and is release-only; opt in with
+        // TV_VIEWER_FULL_DRM_TEST=1.
+        let full = std::env::var_os("TV_VIEWER_FULL_DRM_TEST")
+            .is_some_and(|v| v == "1");
+        let drm: Vec<_> = if full {
+            eprintln!("DRM test: full sweep ({} channels)", drm.len());
+            drm
+        } else {
+            let rep: Vec<_> = drm
+                .into_iter()
+                .filter(|w| {
+                    matches!(
+                        w.id.as_str(),
+                        "tver" | "abema-news" | "twitch" | "nhkone" | "nhkone-e"
+                    )
+                })
+                .collect();
+            eprintln!(
+                "DRM test: representative subset ({} channels; set TV_VIEWER_FULL_DRM_TEST=1 for the full sweep)",
+                rep.len()
+            );
+            rep
+        };
 
         const EME_JS: &str = r#"(async () => {
           // execute_async: the callback is the last argument.

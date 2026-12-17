@@ -2,6 +2,40 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## make install で WidevineCdm を複製しない (2026-12-17)
+
+### 変更
+- `make install` (install-cef) で `WidevineCdm/` を `$(BINDIR)/` へ
+  `cp -rf` で複製するのをやめ、`/opt/google/chrome/WidevineCdm` への
+  シンボリックリンクを置くようにした。Chrome 側の CDM が無い場合は
+  `target/release/WidevineCdm` (bundle_cef.sh が置いた staging コピー)
+  へのリンクにフォールバックする。Chrome 側へのリンクは `cargo clean`
+  で build tree が消えても切れない。
+- 既にインストール済みの実ディレクトリがある場合はリンクに置き換える。
+  `make uninstall` はリンクだけを消す (リンク先は触らない)。
+- DRM テスト (`chrome_drm_services`) を軽量化した。既定では代表チャンネル
+  (TVer VOD、ABEMA NEWS、Twitch、NHK ONE G/E) のみで、数分から1分程度に
+  短縮。フル67チャンネルの EME 確認はリリース時のみで、`TV_VIEWER_FULL_DRM_TEST=1`
+  でオプトインする。
+
+### 検証
+- パッチ作成時にローカルで `make install-cef` を疑似環境で実行し、
+  新規インストール・既存コピーからの置き換え・`make uninstall` での
+  リンク除去を確認済み。
+- `make install` を実機で実行し、インストール済みの
+  `WidevineCdm` が `/opt/google/chrome/WidevineCdm` へのシンボリック
+  リンクであること (実コピーではないこと)、以前インストールされていた
+  コピー済みディレクトリがリンクに置き換わったことを `ls -l` で確認。
+  Chrome 側の `/opt/google/chrome/WidevineCdm` は触っていない
+  (manifest.json の mtime は 2026-12-02 のまま)。
+- `cargo build --release` OK、`cargo test --release` 24 passed / 0 failed /
+  4 ignored。録画 ch27 TS のヘッドレス復号 424 フレーム (1seg 回帰 OK)。
+- DRM テスト (軽量化版、代表 5 チャンネル): PASS、67.77 秒 (フル版は
+  480.50 秒)。TVer VOD・ABEMA NEWS・Twitch で EME 解決＋再生確認、
+  NHK ONE (G/E) は EME 解決するが動画なし (ログイン壁、想定通り)。
+  自動化インフォバーが表示されないことも GUI で確認 (ABEMA NEWS の
+  スクリーンショット)。
+
 ## 全 Web チャンネルを selenium-chrome に切り替え + ライブページ優先・チャンネルごとの表示 (2026-12-15)
 
 ### 変更
@@ -346,6 +380,9 @@
   ARM 機等では CEF バックエンドがフォールバックになる。
 - 統合テスト `chrome_drm_services` (ignore 付き。
   `xvfb-run -a cargo test --release -- --ignored chrome_drm` で実行)。
+  既定では代表チャンネル (TVer VOD、ABEMA NEWS、Twitch、NHK ONE G/E)
+  のみ。フル67チャンネルは `TV_VIEWER_FULL_DRM_TEST=1` でオプトイン
+  (リリース時のみ)。
   サイトごとの再生手順を内包: TVer は最初のエピソードリンクへ遷移、
   ABEMA はエピソードページで無料視聴アンケート (年齢・性別) に回答、
   NHK ONE は EME のみ確認。再生判定は最長 duration の動画が

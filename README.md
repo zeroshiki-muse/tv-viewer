@@ -71,7 +71,7 @@ make install   # ~/.local/bin に入る (sudo 不要)
 
 - バイナリ: `~/.local/bin/tv-viewer`
 - CEF ランタイム: `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと)
-- Widevine CDM: `/opt/google/chrome/WidevineCdm` があれば一緒に束ねる (DRM サービスに必要。なければ DRM は再生できない)
+- Widevine CDM: `/opt/google/chrome/WidevineCdm` へのシンボリックリンクを置く (複製しない。DRM サービスに必要。Chrome 側に CDM が無い場合は `target/release/WidevineCdm` へのリンクにフォールバックする。なければ DRM は再生できない)
 - ランチャー: `~/.local/share/applications/tv-viewer.desktop`
 - アイコン: `~/.local/share/icons/hicolor/scalable/apps/tv-viewer.svg`
 - 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tv-viewer のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
