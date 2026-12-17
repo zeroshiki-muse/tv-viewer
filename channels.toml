@@ -109,50 +109,46 @@ backend = "selenium-chrome"
 
 # BEGIN TVER (auto-updated by チャンネル更新)
 
-# TVer live channels. Each entry opens the live index page and
-# clicks the network tab (click_css); TVer has no stable
-# per-channel URL (live URLs are per-program and rotate).
-# The count is not fixed: independent stations may be added later.
+# TVer live channels. Known networks use their stable
+# per-network URL (e.g. 日テレ系 https://tver.jp/live/ntv);
+# unknown names fall back to the live index page +
+# click_css tab switching. The count is not fixed:
+# independent stations may be added later.
 
 [[web]]
 id = "tver-ntv"
 name = "日テレ系"
-url = "https://tver.jp/live/"
+url = "https://tver.jp/live/ntv"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-click_css = "span[aria-label=\"日テレ系\"]"
 
 [[web]]
 id = "tver-tvasahi"
 name = "テレ朝系"
-url = "https://tver.jp/live/"
+url = "https://tver.jp/live/ex"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-click_css = "span[aria-label=\"テレ朝系\"]"
 
 [[web]]
 id = "tver-tbs"
 name = "TBS系"
-url = "https://tver.jp/live/"
+url = "https://tver.jp/live/tbs"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-click_css = "span[aria-label=\"TBS系\"]"
 
 [[web]]
 id = "tver-txtv"
 name = "テレ東系"
-url = "https://tver.jp/live/"
+url = "https://tver.jp/live/tx"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-click_css = "span[aria-label=\"テレ東系\"]"
 
 [[web]]
 id = "tver-fuji"
 name = "フジ系"
-url = "https://tver.jp/live/"
+url = "https://tver.jp/live/cx"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-click_css = "span[aria-label=\"フジ系\"]"
 
 # END TVER
 

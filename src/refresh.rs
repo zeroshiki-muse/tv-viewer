@@ -505,11 +505,14 @@ fn refresh_rchannel(backend: &mut ChromeBackend) -> Result<(String, usize)> {
 
 /// TVer live channels: names from `.ChannelTabs_officialIcon__* >
 /// span` aria-label (e.g. 日テレ系, テレ朝系, TBS系, テレ東系,
-/// フジ系). Each entry opens the live index page and clicks the
-/// network tab (click_css); TVer has no stable per-channel URL
-/// (live URLs are per-program and rotate). The count is not fixed:
-/// independent stations may be added later, so the count is never
-/// asserted. Returns (channels.toml entries text, channel names).
+/// フジ系). Each known network has a stable per-network URL
+/// (tver_url; verified 2026-12-17 by clicking each tab and reading
+/// the navigated URL, confirmed in two runs), so entries navigate
+/// directly to it. Unknown names (a future independent station)
+/// fall back to the live index page + click_css tab switching.
+/// The count is not fixed: independent stations may be added later,
+/// so the count is never asserted. Returns (channels.toml entries
+/// text, channel names).
 fn refresh_tver(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
     let js = r#"return Array.from(document.querySelectorAll('[class*="ChannelTabs_officialIcon"] > span')).map(s => s.getAttribute('aria-label'))"#;
     let names = fetch_names(backend, "https://tver.jp/live/", js)?;
@@ -522,10 +525,11 @@ fn refresh_tver(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
     // (Built with push_str: a multi-line string literal keeps the
     // continuation-line indentation, which indents the comment.)
     let mut entries = String::new();
-    entries.push_str("# TVer live channels. Each entry opens the live index page and\n");
-    entries.push_str("# clicks the network tab (click_css); TVer has no stable\n");
-    entries.push_str("# per-channel URL (live URLs are per-program and rotate).\n");
-    entries.push_str("# The count is not fixed: independent stations may be added later.\n");
+    entries.push_str("# TVer live channels. Known networks use their stable\n");
+    entries.push_str("# per-network URL (e.g. 日テレ系 https://tver.jp/live/ntv);\n");
+    entries.push_str("# unknown names fall back to the live index page +\n");
+    entries.push_str("# click_css tab switching. The count is not fixed:\n");
+    entries.push_str("# independent stations may be added later.\n");
     entries.push('\n');
     for name in &names {
         let id = tver_id(name);
@@ -533,13 +537,18 @@ fn refresh_tver(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
         entries.push_str("[[web]]\n");
         entries.push_str(&format!("id = \"{id}\"\n"));
         entries.push_str(&format!("name = \"{name}\"\n"));
-        entries.push_str("url = \"https://tver.jp/live/\"\n");
+        if let Some(url) = tver_url(name) {
+            // Stable per-network URL: direct navigation, no tab click.
+            entries.push_str(&format!("url = \"{url}\"\n"));
+        } else {
+            // Unknown network: live index page + tab click fallback.
+            entries.push_str("url = \"https://tver.jp/live/\"\n");
+            entries.push_str(&format!(
+                "click_css = \"span[aria-label=\\\"{name}\\\"]\"\n"
+            ));
+        }
         entries.push_str("backend = \"selenium-chrome\"\n");
         entries.push_str("user_agent = \"windows-chrome\"\n");
-        // Click the network tab (the span holds the aria-label).
-        entries.push_str(&format!(
-            "click_css = \"span[aria-label=\\\"{name}\\\"]\"\n"
-        ));
         if let Some(g) = genre {
             entries.push_str(&format!("genre = \"{g}\"\n"));
         }
@@ -559,6 +568,23 @@ fn tver_id(name: &str) -> String {
         "テレ東系" => "tver-txtv".to_string(),
         "フジ系" => "tver-fuji".to_string(),
         _ => format!("tver-{name}"),
+    }
+}
+
+/// TVer per-network live URL. Verified 2026-12-17: clicking each
+/// network tab on https://tver.jp/live/ navigates to these URLs
+/// (confirmed in two runs; page titles confirm the network, e.g.
+/// "日テレ 12月17日 リアルタイム配信"). Stable per-network URLs,
+/// not per-program rotating URLs. Unknown names return None; the
+/// caller falls back to the live index page + click_css.
+fn tver_url(name: &str) -> Option<&'static str> {
+    match name {
+        "日テレ系" => Some("https://tver.jp/live/ntv"),
+        "テレ朝系" => Some("https://tver.jp/live/ex"),
+        "TBS系" => Some("https://tver.jp/live/tbs"),
+        "テレ東系" => Some("https://tver.jp/live/tx"),
+        "フジ系" => Some("https://tver.jp/live/cx"),
+        _ => None,
     }
 }
 
@@ -803,6 +829,18 @@ mod tests {
         assert_eq!(tver_id("テレ東系"), "tver-txtv");
         assert_eq!(tver_id("フジ系"), "tver-fuji");
         assert_eq!(tver_id("tvk"), "tver-tvk");
+    }
+
+    #[test]
+    fn tver_url_mapping() {
+        // Per-network URLs confirmed 2026-12-17 (tab click -> URL).
+        assert_eq!(tver_url("日テレ系"), Some("https://tver.jp/live/ntv"));
+        assert_eq!(tver_url("テレ朝系"), Some("https://tver.jp/live/ex"));
+        assert_eq!(tver_url("TBS系"), Some("https://tver.jp/live/tbs"));
+        assert_eq!(tver_url("テレ東系"), Some("https://tver.jp/live/tx"));
+        assert_eq!(tver_url("フジ系"), Some("https://tver.jp/live/cx"));
+        // Unknown network: no URL, caller falls back to click_css.
+        assert_eq!(tver_url("tvk"), None);
     }
 
     #[test]
