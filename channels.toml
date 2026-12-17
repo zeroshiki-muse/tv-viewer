@@ -140,7 +140,7 @@ id = "rchannel-92"
 name = "TOKYO MX チャンネル"
 url = "https://channel.rakuten.co.jp/tv?channel=92"
 backend = "selenium-chrome"
-genre = "情報／ワイドショー"
+genre = "情報"
 
 [[web]]
 id = "rchannel-56"
@@ -161,7 +161,7 @@ id = "rchannel-54"
 name = "オリコンニュース"
 url = "https://channel.rakuten.co.jp/tv?channel=54"
 backend = "selenium-chrome"
-genre = "情報／ワイドショー"
+genre = "情報"
 
 [[web]]
 id = "rchannel-103"
@@ -196,21 +196,21 @@ id = "rchannel-140"
 name = "ふるさとチャンネル"
 url = "https://channel.rakuten.co.jp/tv?channel=140"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-102"
 name = "QVC"
 url = "https://channel.rakuten.co.jp/tv?channel=102"
 backend = "selenium-chrome"
-genre = "情報／ワイドショー"
+genre = "情報"
 
 [[web]]
 id = "rchannel-112"
 name = "GSTV（宝石専門ch）"
 url = "https://channel.rakuten.co.jp/tv?channel=112"
 backend = "selenium-chrome"
-genre = "情報／ワイドショー"
+genre = "情報"
 
 [[web]]
 id = "rchannel-89"
@@ -308,7 +308,7 @@ id = "rchannel-128"
 name = "キッズ"
 url = "https://channel.rakuten.co.jp/tv?channel=128"
 backend = "selenium-chrome"
-genre = "キッズ"
+genre = "アニメ"
 
 [[web]]
 id = "rchannel-57"
@@ -322,119 +322,119 @@ id = "rchannel-94"
 name = "NEW KPOP"
 url = "https://channel.rakuten.co.jp/tv?channel=94"
 backend = "selenium-chrome"
-genre = "バラエティ"
+genre = "情報"
 
 [[web]]
 id = "rchannel-62"
 name = "映画＆ドラマ１"
 url = "https://channel.rakuten.co.jp/tv?channel=62"
 backend = "selenium-chrome"
-genre = "映画"
+genre = "ドラマ"
 
 [[web]]
 id = "rchannel-60"
 name = "映画＆ドラマ２"
 url = "https://channel.rakuten.co.jp/tv?channel=60"
 backend = "selenium-chrome"
-genre = "映画"
+genre = "ドラマ"
 
 [[web]]
 id = "rchannel-138"
 name = "ムビドラTV"
 url = "https://channel.rakuten.co.jp/tv?channel=138"
 backend = "selenium-chrome"
-genre = "映画"
+genre = "ドラマ"
 
 [[web]]
 id = "rchannel-131"
 name = "HISTORY"
 url = "https://channel.rakuten.co.jp/tv?channel=131"
 backend = "selenium-chrome"
-genre = "ドキュメンタリー／教養"
+genre = "教養"
 
 [[web]]
 id = "rchannel-126"
 name = "ミリタリー＆テクノロジー"
 url = "https://channel.rakuten.co.jp/tv?channel=126"
 backend = "selenium-chrome"
-genre = "ドキュメンタリー／教養"
+genre = "教養"
 
 [[web]]
 id = "rchannel-135"
 name = "鉄道・旅"
 url = "https://channel.rakuten.co.jp/tv?channel=135"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-141"
 name = "九州・沖縄　街ネタ"
 url = "https://channel.rakuten.co.jp/tv?channel=141"
 backend = "selenium-chrome"
-genre = "情報／ワイドショー"
+genre = "情報"
 
 [[web]]
 id = "rchannel-142"
 name = "北海道・東北 街ネタ"
 url = "https://channel.rakuten.co.jp/tv?channel=142"
 backend = "selenium-chrome"
-genre = "情報／ワイドショー"
+genre = "情報"
 
 [[web]]
 id = "rchannel-137"
 name = "ワンニャンチャンネル"
 url = "https://channel.rakuten.co.jp/tv?channel=137"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-113"
 name = "ぷれいば！ ～ゲーム専門チャンネル～"
 url = "https://channel.rakuten.co.jp/tv?channel=113"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-136"
 name = "釣り"
 url = "https://channel.rakuten.co.jp/tv?channel=136"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-133"
 name = "囲碁・将棋ライト"
 url = "https://channel.rakuten.co.jp/tv?channel=133"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-36"
 name = "将棋"
 url = "https://channel.rakuten.co.jp/tv?channel=36"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-139"
 name = "麻雀"
 url = "https://channel.rakuten.co.jp/tv?channel=139"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-134"
 name = "パチンコ・パチスロ"
 url = "https://channel.rakuten.co.jp/tv?channel=134"
 backend = "selenium-chrome"
-genre = "趣味／教育"
+genre = "趣味"
 
 [[web]]
 id = "rchannel-130"
 name = "エンタメ～テレDEEP"
 url = "https://channel.rakuten.co.jp/tv?channel=130"
 backend = "selenium-chrome"
-genre = "バラエティ"
+genre = "情報"
 
 [[web]]
 id = "rchannel-104"
@@ -965,7 +965,7 @@ name = "麻雀"
 url = "https://abema.tv/now-on-air/mahjong"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-genre = "ゲーム"
+genre = "趣味"
 
 [[web]]
 id = "mahjong-2"
@@ -973,7 +973,7 @@ name = "麻雀2"
 url = "https://abema.tv/now-on-air/mahjong-2"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-genre = "ゲーム"
+genre = "趣味"
 
 [[web]]
 id = "shogi"
@@ -981,7 +981,7 @@ name = "将棋"
 url = "https://abema.tv/now-on-air/shogi"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-genre = "ゲーム"
+genre = "趣味"
 
 [[web]]
 id = "world-sports"
@@ -1021,7 +1021,7 @@ name = "釣り"
 url = "https://abema.tv/now-on-air/fishing"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-genre = "スポーツ"
+genre = "趣味"
 
 [[web]]
 id = "commercial"
@@ -1029,7 +1029,7 @@ name = "CM"
 url = "https://abema.tv/now-on-air/commercial"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
-genre = "その他"
+genre = "情報"
 
 [[web]]
 id = "keirin-auto"
@@ -1052,7 +1052,7 @@ id = "youtube-gaming"
 name = "YouTube Live ゲーム"
 url = "https://www.youtube.com/gaming"
 backend = "selenium-chrome"
-genre = "ゲーム"
+genre = "趣味"
 
 [[web]]
 id = "youtube-news"
@@ -1107,14 +1107,14 @@ id = "niconico-game"
 name = "ニコ生 ゲーム"
 url = "https://live.nicovideo.jp/recent?tab=live"
 backend = "selenium-chrome"
-genre = "ゲーム"
+genre = "趣味"
 
 [[web]]
 id = "niconico-namagame"
 name = "ニコ生ゲーム"
 url = "https://site.live.nicovideo.jp/recent/namagame.html"
 backend = "selenium-chrome"
-genre = "ゲーム"
+genre = "趣味"
 
 [[web]]
 id = "niconico-vtuber"
@@ -1128,4 +1128,4 @@ id = "twitch"
 name = "Twitch"
 url = "https://www.twitch.tv/"
 backend = "selenium-chrome"
-genre = "ゲーム"
+genre = "趣味"
