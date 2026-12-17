@@ -619,7 +619,7 @@ const PLAYER_STATE_JS: &str = r#"return (() => {
     // below re-moves it if the page puts it back.
     if (container.parentElement !== document.body) document.body.appendChild(container);
     const r2 = v.getBoundingClientRect();
-    const fills = r2.width >= innerWidth - 2 && r2.height >= innerHeight - 2;
+    const fills = r2.width >= innerWidth - 2 && r2.height >= innerHeight - 2 && r2.x <= 2 && r2.y <= 2;
     return {filled: true,
       container: container.tagName + '.' + (container.className || '').toString().slice(0, 60),
       videoRect: {w: Math.round(r2.width), h: Math.round(r2.height)}, fills};
@@ -660,7 +660,7 @@ const PLAYER_STATE_JS: &str = r#"return (() => {
         const r = v.getBoundingClientRect();
         const filled = document.querySelector('[style*="100vw"]');
         const movedBack = filled && filled.parentElement !== document.body;
-        if (r.width < innerWidth - 2 || r.height < innerHeight - 2 || movedBack) {
+        if (r.width < innerWidth - 2 || r.height < innerHeight - 2 || r.x > 2 || r.y > 2 || movedBack) {
           window.__tvFillContainer();
         }
       }
@@ -828,9 +828,17 @@ impl VideoInfo {
         Self::default()
     }
     /// Whether the video rect covers the viewport (in-window
-    /// fullscreen).
+    /// fullscreen). Size alone is not enough: a video larger than the
+    /// viewport but offset below the site header (R-channel: 960x540
+    /// at viewport y=155) does not cover the window, so the rect
+    /// must also start at the viewport's top-left.
     fn fills_window(&self) -> bool {
-        self.exists && self.iw > 0.0 && self.w >= self.iw - 2.0 && self.h >= self.ih - 2.0
+        self.exists
+            && self.iw > 0.0
+            && self.w >= self.iw - 2.0
+            && self.h >= self.ih - 2.0
+            && (self.cx - self.w / 2.0) <= 2.0
+            && (self.cy - self.h / 2.0) <= 2.0
     }
 }
 
@@ -948,6 +956,14 @@ async fn drv_hover(d: &WebDriver, x: i64, y: i64) {
     }
 }
 
+/// Clamp a hover coordinate into the viewport (a point outside it
+/// makes the move fail with "Unable to scroll the element into the
+/// viewport" — e.g. the bottom-edge point of a video taller than
+/// the viewport, or offset below the site header).
+fn clamp_hover(v: f64, max: f64) -> i64 {
+    (v as i64).clamp(5, ((max as i64) - 5).max(6))
+}
+
 /// Hover the given video (centre, then its bottom edge where the
 /// player's control bar lives) and wait briefly — but do NOT re-read
 /// the video first: the eval between hover and click lets hover-only
@@ -956,9 +972,9 @@ async fn drv_hover_at_video(d: &WebDriver, video: &VideoInfo) {
     if !video.exists {
         return;
     }
-    drv_hover(d, video.cx as i64, video.cy as i64).await;
-    let by = (video.cy + video.h / 2.0 - 15.0) as i64;
-    drv_hover(d, video.cx as i64, by).await;
+    drv_hover(d, clamp_hover(video.cx, video.iw), clamp_hover(video.cy, video.ih)).await;
+    let by = clamp_hover(video.cy + video.h / 2.0 - 15.0, video.ih);
+    drv_hover(d, clamp_hover(video.cx, video.iw), by).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 }
 
@@ -997,9 +1013,9 @@ async fn drv_reveal_controls(d: &WebDriver) -> VideoInfo {
         // would never appear; the second move (to the video's
         // bottom edge, where the player's control bar lives)
         // guarantees a real mousemove.
-        drv_hover(d, video.cx as i64, video.cy as i64).await;
-        let by = (video.cy + video.h / 2.0 - 15.0) as i64;
-        drv_hover(d, video.cx as i64, by).await;
+        drv_hover(d, clamp_hover(video.cx, video.iw), clamp_hover(video.cy, video.ih)).await;
+        let by = clamp_hover(video.cy + video.h / 2.0 - 15.0, video.ih);
+        drv_hover(d, clamp_hover(video.cx, video.iw), by).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     drv_main_video(d).await
