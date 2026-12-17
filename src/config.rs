@@ -101,27 +101,26 @@ impl WebChannel {
 /// (verified 2026-12-17; "全57チャンネル"). Short names are used
 /// here so a genre is shared across services (e.g. ニュース covers
 /// Rチャンネル ニュース／報道 and YouTube Live News; アニメ covers
-/// Rチャンネル アニメ／特撮 and ABEMA アニメ). ゲーム / VTuber
-/// are added for the Niconico / Twitch / YouTube Live category
-/// entries. "その他" holds ABEMA CMチャンネル (CM-dedicated
-/// channels); "年齢制限" holds the Rチャンネル TV age-restricted
-/// channels (genreId 14, R15+), listed only, never played.
+/// Rチャンネル アニメ／特撮 and ABEMA アニメ). VTuber is added for
+/// the Niconico category entry. Merged / renamed 2026-12-17:
+/// 映画 -> ドラマ, バラエティ -> 情報, キッズ -> アニメ,
+/// ゲーム -> 趣味, 情報／ワイドショー -> 情報,
+/// ドキュメンタリー／教養 -> 教養, 趣味／教育 -> 趣味;
+/// ABEMA CMチャンネル (CM-dedicated channels) -> 情報, and the
+/// "その他" genre is gone. "年齢制限" holds the Rチャンネル TV
+/// age-restricted channels (genreId 14, R15+), listed only, never
+/// played.
 pub const GENRES: &[&str] = &[
     "総合",
     "ニュース",
     "スポーツ",
-    "情報／ワイドショー",
+    "情報",
     "ドラマ",
     "音楽",
-    "バラエティ",
-    "映画",
     "アニメ",
-    "ドキュメンタリー／教養",
-    "趣味／教育",
-    "キッズ",
-    "ゲーム",
+    "教養",
+    "趣味",
     "VTuber",
-    "その他",
     "年齢制限",
 ];
 

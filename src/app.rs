@@ -1244,10 +1244,11 @@ impl eframe::App for ViewerApp {
             .filter(|w| w.genre() == self.genre_filter)
             .cloned()
             .collect();
-        // Order within a genre: domestic, overseas, Korea, China.
-        // (Region keywords are from the actual ABEMA channel names:
-        // "海外ドラマ映画" is overseas, "韓国…" is Korea, "中国…"
-        // is China; everything else is domestic.)
+        // Order within a genre: domestic, overseas, Asia, Korea,
+        // China, English (last). (Region keywords are from the
+        // actual channel names: "海外ドラマ映画" is overseas,
+        // "アジアドラマ" is Asia, "韓国…" is Korea, "中国…" is
+        // China, "[英語]…" is English; everything else is domestic.)
         let mut channels = channels;
         channels.sort_by_key(|c| region_order(&c.name));
         let mut web_channels = web_channels;
@@ -1443,17 +1444,24 @@ impl eframe::App for ViewerApp {
 /// that have at least one channel appear, so the radio buttons
 /// never offer an empty genre.
 /// Region priority for ordering channels within a genre:
-/// 0 = domestic (Japan), 1 = overseas (other than Korea/China),
-/// 2 = Korea, 3 = China. Keywords are from the actual ABEMA
-/// channel names ("海外ドラマ映画", "韓国ドラマ", "中国ドラマ").
-/// A "K" prefix ("K WORLD", "K-POP") is Korea (K-POP, K-drama).
+/// 0 = domestic (Japan), 1 = overseas (other than Asia/Korea/
+/// China/English), 2 = Asia, 3 = Korea, 4 = China, 5 = English
+/// (last). Keywords are from the actual channel names
+/// ("海外ドラマ映画", "アジアドラマ", "韓国ドラマ", "中国ドラマ",
+/// "[英語]ユーロニュース"). A "K" prefix ("K WORLD", "K-POP") is
+/// Korea (K-POP, K-drama). "英語" wins over the other keywords so
+/// an English channel always sorts last.
 fn region_order(name: &str) -> u8 {
     // "K" as a prefix (K-POP, K-drama): e.g. "K WORLD". Only at the
     // start of the name, so a "K" inside another word does not match.
-    if name.contains('韓') || name.starts_with("K ") || name.starts_with("K-") {
-        2
-    } else if name.contains("中国") || name.contains("華流") {
+    if name.contains("英語") {
+        5
+    } else if name.contains('韓') || name.starts_with("K ") || name.starts_with("K-") {
         3
+    } else if name.contains("中国") || name.contains("華流") {
+        4
+    } else if name.contains("アジア") {
+        2
     } else if name.contains("海外") {
         1
     } else {
@@ -1548,28 +1556,51 @@ mod tests {
     use super::region_order;
 
     #[test]
-    fn region_order_domestic_overseas_korea_china() {
+    fn region_order_domestic_overseas_asia_korea_china_english() {
         // Domestic first.
         assert_eq!(region_order("国内"), 0);
         assert_eq!(region_order("映画"), 0);
         assert_eq!(region_order("ABEMA"), 0);
-        // Overseas (other than Korea/China) second.
+        // Overseas (other than Asia/Korea/China/English) second.
         assert_eq!(region_order("海外映画"), 1);
-        // Korea third.
-        assert_eq!(region_order("韓国"), 2);
-        assert_eq!(region_order("韓国ラブコメディ"), 2);
-        assert_eq!(region_order("韓流ドラマ"), 2);
-        // China last.
-        assert_eq!(region_order("中国"), 3);
-        assert_eq!(region_order("華流ドラマ"), 3);
+        // Asia third (after overseas, before Korea).
+        assert_eq!(region_order("アジアドラマ"), 2);
+        // Korea fourth.
+        assert_eq!(region_order("韓国"), 3);
+        assert_eq!(region_order("韓国ラブコメディ"), 3);
+        assert_eq!(region_order("韓流ドラマ"), 3);
+        // China fifth.
+        assert_eq!(region_order("中国"), 4);
+        assert_eq!(region_order("華流ドラマ"), 4);
+        // English last.
+        assert_eq!(region_order("[英語]ユーロニュース"), 5);
+        assert_eq!(region_order("[英語]Reuters 60"), 5);
         // "K" as a prefix is Korea (K-POP, K-drama).
-        assert_eq!(region_order("K WORLD"), 2);
-        assert_eq!(region_order("K-POP"), 2);
+        assert_eq!(region_order("K WORLD"), 3);
+        assert_eq!(region_order("K-POP"), 3);
         // "K" inside a word is not a prefix: domestic.
         assert_eq!(region_order("AKB"), 0);
-        // Full ordering: domestic < overseas < Korea < China.
-        let mut names = vec!["中国", "韓国", "海外映画", "国内"];
+        // Full ordering: domestic < overseas < Asia < Korea < China
+        // < English.
+        let mut names = vec![
+            "[英語]Reuters 60",
+            "中国",
+            "韓国",
+            "アジアドラマ",
+            "海外映画",
+            "国内",
+        ];
         names.sort_by_key(|n| region_order(n));
-        assert_eq!(names, vec!["国内", "海外映画", "韓国", "中国"]);
+        assert_eq!(
+            names,
+            vec![
+                "国内",
+                "海外映画",
+                "アジアドラマ",
+                "韓国",
+                "中国",
+                "[英語]Reuters 60"
+            ]
+        );
     }
 }

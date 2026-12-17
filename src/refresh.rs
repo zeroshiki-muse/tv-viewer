@@ -425,24 +425,29 @@ fn genre_name(name: &str) -> (Option<&'static str>, String) {
     } else if base.contains("コメディ") || base.contains("ロマンス") {
         (Some("ドラマ"), tidy(&base))
     } else if base.contains("麻雀") || base.contains("将棋") {
-        (Some("ゲーム"), tidy(&base))
+        // Mahjong/shogi -> 趣味 (the ゲーム genre was merged into
+        // 趣味, 2026-12-17).
+        (Some("趣味"), tidy(&base))
     } else if base.contains("SPORTS")
         || base.contains("格闘")
         || base.contains("プロレス")
         || base.contains("競輪")
         || base.contains("オートレース")
-        || base.contains("釣り")
     {
         (Some("スポーツ"), tidy(&base))
+    } else if base.contains("釣り") {
+        // 釣り -> 趣味 (moved out of スポーツ, 2026-12-17).
+        (Some("趣味"), tidy(&base))
     } else if base.contains("HIPHOP") {
         (Some("音楽"), tidy(&base))
     } else if base.contains("CM") {
         // CM-dedicated channels (e.g. ABEMA "CMチャンネル") go to
-        // "その他". Placed after the specific genre rules so a
-        // specific genre wins if a name contains both (a
-        // hypothetical "CMアニメ" would stay アニメ). This is about
-        // CM *channels*, not commercials in general.
-        (Some("その他"), tidy(&base))
+        // "情報" (the "その他" genre was removed, 2026-12-17).
+        // Placed after the specific genre rules so a specific genre
+        // wins if a name contains both (a hypothetical "CMアニメ"
+        // would stay アニメ). This is about CM *channels*, not
+        // commercials in general.
+        (Some("情報"), tidy(&base))
     } else {
         (None, tidy(&base))
     }
@@ -598,20 +603,23 @@ fn toml_str(s: &str) -> String {
 /// 3 情報／ワイドショー, 4 ドラマ, 5 音楽, 6 バラエティ, 7 映画,
 /// 8 アニメ／特撮, 9 ドキュメンタリー／教養, 11 趣味／教育,
 /// 13 キッズ, 14 その他（年齢制限）. Unknown genreIds fall back to
-/// 総合. (アニメ／特撮 -> アニメ: tv-viewer has no 特撮 genre.)
+/// 総合. Merged / renamed 2026-12-17: 3 情報／ワイドショー and
+/// 6 バラエティ -> 情報, 7 映画 -> ドラマ, 9 ドキュメンタリー／教養
+/// -> 教養, 11 趣味／教育 -> 趣味, 13 キッズ -> アニメ.
+/// (アニメ／特撮 -> アニメ: tv-viewer has no 特撮 genre.)
 fn rchannel_genre(genre_id: u64) -> &'static str {
     match genre_id {
         1 => "ニュース",
         2 => "スポーツ",
-        3 => "情報／ワイドショー",
+        3 => "情報",
         4 => "ドラマ",
         5 => "音楽",
-        6 => "バラエティ",
-        7 => "映画",
+        6 => "情報",
+        7 => "ドラマ",
         8 => "アニメ",
-        9 => "ドキュメンタリー／教養",
-        11 => "趣味／教育",
-        13 => "キッズ",
+        9 => "教養",
+        11 => "趣味",
+        13 => "アニメ",
         14 => "年齢制限",
         _ => "総合",
     }
@@ -943,10 +951,10 @@ mod tests {
             genre_name("ABEMA SPECIALチャンネル"),
             (None, "ABEMA SPECIAL".to_string())
         );
-        // CMチャンネル -> その他 (CM-dedicated channels only).
+        // CMチャンネル -> 情報 (CM-dedicated channels only).
         assert_eq!(
             genre_name("CMチャンネル"),
-            (Some("その他"), "CM".to_string())
+            (Some("情報"), "CM".to_string())
         );
         // A specific genre wins over CM.
         assert_eq!(
@@ -954,7 +962,7 @@ mod tests {
             (Some("アニメ"), "CM".to_string())
         );
         // New rules (2026-12-17): comedy/romance -> ドラマ,
-        // mahjong/shogi -> ゲーム, sports keywords -> スポーツ,
+        // mahjong/shogi -> 趣味, sports keywords -> スポーツ,
         // HIPHOP -> 音楽. アニメ still wins over コメディ.
         assert_eq!(
             genre_name("韓国ラブコメディ"),
@@ -966,11 +974,11 @@ mod tests {
         );
         assert_eq!(
             genre_name("麻雀チャンネル"),
-            (Some("ゲーム"), "麻雀".to_string())
+            (Some("趣味"), "麻雀".to_string())
         );
         assert_eq!(
             genre_name("将棋チャンネル"),
-            (Some("ゲーム"), "将棋".to_string())
+            (Some("趣味"), "将棋".to_string())
         );
         assert_eq!(
             genre_name("SPORTSチャンネル"),
@@ -996,10 +1004,10 @@ mod tests {
             genre_name("ラブコメアニメチャンネル"),
             (Some("アニメ"), "ラブコメ".to_string())
         );
-        // 釣り -> スポーツ.
+        // 釣り -> 趣味 (moved out of スポーツ, 2026-12-17).
         assert_eq!(
             genre_name("釣りチャンネル"),
-            (Some("スポーツ"), "釣り".to_string())
+            (Some("趣味"), "釣り".to_string())
         );
         // Anime-genre names without the literal "アニメ".
         assert_eq!(
@@ -1142,15 +1150,15 @@ mod tests {
         // API genreId -> tv-viewer genre (genreName in parentheses).
         assert_eq!(rchannel_genre(1), "ニュース"); // ニュース／報道
         assert_eq!(rchannel_genre(2), "スポーツ");
-        assert_eq!(rchannel_genre(3), "情報／ワイドショー");
+        assert_eq!(rchannel_genre(3), "情報"); // 情報／ワイドショー
         assert_eq!(rchannel_genre(4), "ドラマ");
         assert_eq!(rchannel_genre(5), "音楽");
-        assert_eq!(rchannel_genre(6), "バラエティ");
-        assert_eq!(rchannel_genre(7), "映画");
+        assert_eq!(rchannel_genre(6), "情報"); // バラエティ
+        assert_eq!(rchannel_genre(7), "ドラマ"); // 映画
         assert_eq!(rchannel_genre(8), "アニメ"); // アニメ／特撮
-        assert_eq!(rchannel_genre(9), "ドキュメンタリー／教養");
-        assert_eq!(rchannel_genre(11), "趣味／教育");
-        assert_eq!(rchannel_genre(13), "キッズ");
+        assert_eq!(rchannel_genre(9), "教養"); // ドキュメンタリー／教養
+        assert_eq!(rchannel_genre(11), "趣味"); // 趣味／教育
+        assert_eq!(rchannel_genre(13), "アニメ"); // キッズ
         assert_eq!(rchannel_genre(14), "年齢制限");
         // Unknown genreId (and a missing one, 0) -> 総合.
         assert_eq!(rchannel_genre(0), "総合");
