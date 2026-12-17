@@ -67,6 +67,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use thirtyfour::common::capabilities::chromium::ChromiumLikeCapabilities;
+use thirtyfour::common::capabilities::desiredcapabilities::PageLoadStrategy;
 use thirtyfour::prelude::*;
 
 use crate::xwin::{self, X11};
@@ -1051,6 +1052,15 @@ async fn create_session(
     // ["enable-automation"])). --disable-infobars no longer works,
     // so it is not used.
     caps.add_exclude_switch("enable-automation")?;
+    // Page load strategy: eager (DOMContentLoaded) instead of the
+    // default normal (full load event). Some pages keep the load
+    // event from firing for a long time (Rチャンネル's React app +
+    // video stream: goto() blocked the driver thread for the full
+    // 45 s timeout, so window follow and channel switching stopped
+    // responding), while DOMContentLoaded fires promptly. React
+    // pages render asynchronously anyway, and click_css polls for
+    // its element, so nothing depends on the full load event.
+    caps.set_page_load_strategy(PageLoadStrategy::Eager)?;
     if let Some(ua) = user_agent {
         caps.add_arg(&format!("--user-agent={ua}"))?;
     }

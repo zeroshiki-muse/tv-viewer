@@ -16,10 +16,13 @@
 //!   "ドラマ" or "時代劇" goes to ドラマ (the "ドラマ" string is
 //!   stripped from the name, "時代劇" is kept); a name containing
 //!   "アニメ" goes to アニメ (the "アニメ" string is stripped).
-//! - Rチャンネル TV: https://channel.rakuten.co.jp/tv, channel names
-//!   from `div.chakra-skeleton > img` alt attributes. Channels have
-//!   no per-channel URL, so each entry gets `click_css` (the app opens
-//!   the TV page and clicks the channel tile).
+//! - Rチャンネル TV: all-ages + age-restricted channels from the
+//!   backend API the TV page itself loads
+//!   (https://backendapi.channel.rakuten.co.jp/platform/content/channels?platform=WEB).
+//!   Genre from the API genreId; each entry is the channel's
+//!   canonical `?channel=<id>` URL. (The TV page's
+//!   `div.chakra-skeleton > img` alt attributes are program titles,
+//!   not channel names, so they are only counted, not used.)
 //! - TVer live: channel names from `.ChannelTabs_officialIcon__* >
 //!   span` aria-label (日テレ系, テレ朝系, TBS系, テレ東系, フジ系).
 //!   Each entry opens the live index page and clicks the network
@@ -304,7 +307,7 @@ const WIKIPEDIA_UA: &str =
 /// User-Agent for the Rチャンネル TV channels API (the backend API
 /// the TV page itself loads). A project UA, not a browser spoof.
 const RCHANNEL_API_UA: &str =
-    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; Rチャンネル age-restricted channel list)";
+    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; Rチャンネル channel list)";
 
 /// Parse a MediaWiki API response (query.pages) and report whether
 /// any returned page's wikitext contains an anime infobox
@@ -450,13 +453,17 @@ fn genre_name(name: &str) -> (Option<&'static str>, String) {
 /// "Episode 3"). Creating per-channel entries from the alt would
 /// name channels after programs that change hourly, so no entries
 /// are created from the tiles; the single Rチャンネル TV entry stays.
-/// The age-restricted channels (genreId 14, "その他（年齢制限）",
-/// rating R15+) DO get entries, from the backend API the TV page
-/// itself loads (rchannel_age_entries): the genre <select> does not
-/// re-filter via automation (JS value set, WebDriver click, and
-/// overlay removal all leave the 52-channel default view), so the
-/// API is the source for these names. Entries are LISTED only:
-/// tv-viewer does not play age-restricted content itself.
+/// Rチャンネル TV channels from the backend API the TV page itself
+/// loads (rchannel_all_ages_entries + rchannel_age_entries): the
+/// genre <select> does not re-filter via automation (JS value set,
+/// WebDriver click, and overlay removal all leave the 52-channel
+/// default view), so the API is the source for names, IDs, and
+/// genres. All-ages channels (genreId != 14) get entries in their
+/// API genre; age-restricted channels (genreId 14, "その他（年齢制限）",
+/// rating R15+) get entries in 年齢制限. Age-restricted entries are
+/// LISTED only: tv-viewer does not play age-restricted content
+/// itself. The TV page is still opened (its tile count is reported)
+/// because the page's genre tabs confirm the genre list.
 /// Returns (channels.toml entries text, program-tile count).
 fn refresh_rchannel(backend: &mut ChromeBackend) -> Result<(String, usize)> {
     backend.navigate("https://channel.rakuten.co.jp/tv", None);
@@ -508,18 +515,36 @@ fn refresh_rchannel(backend: &mut ChromeBackend) -> Result<(String, usize)> {
         "refresh: Rチャンネル genres on page: {genres:?} ({} program tiles)",
         names.len()
     );
-    // Age-restricted entries from the backend API. On failure,
-    // log and return no entries (the caller keeps the existing
-    // section); the tile count is still reported.
-    let entries = match rchannel_age_channels() {
-        Ok(e) => e,
+    // All-ages + age-restricted entries from the backend API (one
+    // fetch). On failure, log and return no entries (the caller
+    // keeps the existing section); the tile count is still reported.
+    let entries = match rchannel_api_json() {
+        Ok(body) => {
+            let mut e = match rchannel_all_ages_entries(&body) {
+                Ok(e) => e,
+                Err(err) => {
+                    log::warn!("refresh: Rチャンネル all-ages entries failed: {err:#}");
+                    String::new()
+                }
+            };
+            match rchannel_age_entries(&body) {
+                Ok(age) => e.push_str(&age),
+                Err(err) => {
+                    log::warn!("refresh: Rチャンネル age-restricted entries failed: {err:#}");
+                }
+            }
+            e
+        }
         Err(e) => {
-            log::warn!("refresh: Rチャンネル age-restricted API failed: {e:#}");
+            log::warn!("refresh: Rチャンネル channels API failed: {e:#}");
             String::new()
         }
     };
     if !entries.is_empty() {
-        log::info!("refresh: Rチャンネル age-restricted entries built");
+        log::info!(
+            "refresh: Rチャンネル entries built: {}",
+            entries.matches("[[web]]").count()
+        );
     }
     Ok((entries, names.len()))
 }
@@ -527,18 +552,87 @@ fn refresh_rchannel(backend: &mut ChromeBackend) -> Result<(String, usize)> {
 /// Backend API the Rチャンネル TV page itself loads for the channel
 /// list. Returns the raw JSON (the page's own fetch, so no CORS
 /// issue for a direct HTTP client).
-fn rchannel_age_channels() -> Result<String> {
+fn rchannel_api_json() -> Result<String> {
     let resp = ureq::get(
         "https://backendapi.channel.rakuten.co.jp/platform/content/channels?platform=WEB",
     )
     .header("User-Agent", RCHANNEL_API_UA)
     .call()
     .context("Rチャンネル channels API request failed")?;
-    let body = resp
-        .into_body()
+    resp.into_body()
         .read_to_string()
-        .context("Rチャンネル channels API response unreadable")?;
-    rchannel_age_entries(&body)
+        .context("Rチャンネル channels API response unreadable")
+}
+
+/// Map an Rチャンネル backend-API genreId to a tv-viewer genre.
+/// The API's genre names (genreName): 1 ニュース／報道, 2 スポーツ,
+/// 3 情報／ワイドショー, 4 ドラマ, 5 音楽, 6 バラエティ, 7 映画,
+/// 8 アニメ／特撮, 9 ドキュメンタリー／教養, 11 趣味／教育,
+/// 13 キッズ, 14 その他（年齢制限）. Unknown genreIds fall back to
+/// 総合. (アニメ／特撮 -> アニメ: tv-viewer has no 特撮 genre.)
+fn rchannel_genre(genre_id: u64) -> &'static str {
+    match genre_id {
+        1 => "ニュース",
+        2 => "スポーツ",
+        3 => "情報／ワイドショー",
+        4 => "ドラマ",
+        5 => "音楽",
+        6 => "バラエティ",
+        7 => "映画",
+        8 => "アニメ",
+        9 => "ドキュメンタリー／教養",
+        11 => "趣味／教育",
+        13 => "キッズ",
+        14 => "年齢制限",
+        _ => "総合",
+    }
+}
+
+/// Build the Rチャンネル TV all-ages entries from the channels API
+/// JSON. Keeps every channel except genreId 14 (age-restricted),
+/// sorted by the site's display `order`. The genre comes from the
+/// API genreId (rchannel_genre); the URL is the channel's canonical
+/// `?channel=<id>` link. Pure function of the JSON, so it is
+/// unit-testable.
+fn rchannel_all_ages_entries(json: &str) -> Result<String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).context("Rチャンネル channels JSON unparsable")?;
+    let mut chans: Vec<&serde_json::Value> = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|c| c.get("genreId").and_then(|g| g.as_u64()) != Some(14))
+                .collect()
+        })
+        .unwrap_or_default();
+    chans.sort_by_key(|c| c.get("order").and_then(|o| o.as_u64()).unwrap_or(0));
+    if chans.is_empty() {
+        anyhow::bail!("no Rチャンネル all-ages channels (genreId != 14) in API response");
+    }
+    let mut entries = String::new();
+    entries.push_str("# Rチャンネル TV all-ages channels, from the backend API\n");
+    entries.push_str("# the TV page itself loads. Genre from the API genreId.\n");
+    entries.push('\n');
+    for c in chans {
+        let id = c.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+        let title = c.get("title").and_then(|t| t.as_str()).unwrap_or("");
+        let genre_id = c.get("genreId").and_then(|g| g.as_u64()).unwrap_or(0);
+        if id == 0 || title.is_empty() {
+            continue;
+        }
+        let genre = rchannel_genre(genre_id);
+        entries.push_str("[[web]]\n");
+        entries.push_str(&format!("id = \"rchannel-{id}\"\n"));
+        entries.push_str(&format!("name = {title:?}\n"));
+        entries.push_str(&format!(
+            "url = \"https://channel.rakuten.co.jp/tv?channel={id}\"\n"
+        ));
+        entries.push_str("backend = \"selenium-chrome\"\n");
+        entries.push_str(&format!("genre = \"{genre}\"\n"));
+        entries.push('\n');
+    }
+    Ok(entries)
 }
 
 /// Build the Rチャンネル TV age-restricted entries from the channels
@@ -1012,6 +1106,71 @@ mod tests {
         ]})
         .to_string();
         assert!(rchannel_age_entries(&none).is_err());
+    }
+
+    #[test]
+    fn rchannel_genre_mapping() {
+        // API genreId -> tv-viewer genre (genreName in parentheses).
+        assert_eq!(rchannel_genre(1), "ニュース"); // ニュース／報道
+        assert_eq!(rchannel_genre(2), "スポーツ");
+        assert_eq!(rchannel_genre(3), "情報／ワイドショー");
+        assert_eq!(rchannel_genre(4), "ドラマ");
+        assert_eq!(rchannel_genre(5), "音楽");
+        assert_eq!(rchannel_genre(6), "バラエティ");
+        assert_eq!(rchannel_genre(7), "映画");
+        assert_eq!(rchannel_genre(8), "アニメ"); // アニメ／特撮
+        assert_eq!(rchannel_genre(9), "ドキュメンタリー／教養");
+        assert_eq!(rchannel_genre(11), "趣味／教育");
+        assert_eq!(rchannel_genre(13), "キッズ");
+        assert_eq!(rchannel_genre(14), "年齢制限");
+        // Unknown genreId (and a missing one, 0) -> 総合.
+        assert_eq!(rchannel_genre(0), "総合");
+        assert_eq!(rchannel_genre(99), "総合");
+    }
+
+    #[test]
+    fn rchannel_all_ages_entries_cases() {
+        // Minimal API-shaped JSON (real channels): 3 all-ages
+        // (news, news, anime) + 1 age-restricted. Order is the
+        // site display order.
+        let json = serde_json::json!({
+            "data": [
+                {"id": 45, "title": "ウェザーニュースLiVE", "genreId": 1, "genreName": "ニュース／報道", "rating": "G", "order": 107},
+                {"id": 125, "title": "セクシーエンタメチャンネル", "genreId": 14, "genreName": "その他（年齢制限）", "rating": "R15+", "order": 239},
+                {"id": 47, "title": "日テレNEWS", "genreId": 1, "genreName": "ニュース／報道", "rating": "G", "order": 104},
+                {"id": 52, "title": "アニメ", "genreId": 8, "genreName": "アニメ／特撮", "rating": "G", "order": 140}
+            ]
+        })
+        .to_string();
+        let out = rchannel_all_ages_entries(&json).unwrap();
+        // Sorted by order: 47 (104), 45 (107), 52 (140).
+        assert!(out.contains("id = \"rchannel-47\""));
+        assert!(out.contains("id = \"rchannel-45\""));
+        assert!(out.contains("id = \"rchannel-52\""));
+        assert!(out.find("rchannel-47") < out.find("rchannel-45"));
+        assert!(out.find("rchannel-45") < out.find("rchannel-52"));
+        assert!(out.contains("name = \"日テレNEWS\""));
+        assert!(out.contains("name = \"ウェザーニュースLiVE\""));
+        assert!(out.contains("url = \"https://channel.rakuten.co.jp/tv?channel=47\""));
+        assert!(out.contains("genre = \"ニュース\""));
+        assert!(out.contains("genre = \"アニメ\""));
+        // The age-restricted channel is not included.
+        assert!(!out.contains("セクシーエンタメチャンネル"));
+        assert!(!out.contains("rchannel-age-125"));
+        assert!(!out.contains("rchannel-125"));
+        // Unknown genreId -> 総合.
+        let unknown = serde_json::json!({"data": [
+            {"id": 70, "title": "謎チャンネル", "genreId": 99, "order": 200}
+        ]})
+        .to_string();
+        let out = rchannel_all_ages_entries(&unknown).unwrap();
+        assert!(out.contains("genre = \"総合\""));
+        // No all-ages channels -> error.
+        let none = serde_json::json!({"data": [
+            {"id": 125, "title": "セクシーエンタメチャンネル", "genreId": 14, "order": 239}
+        ]})
+        .to_string();
+        assert!(rchannel_all_ages_entries(&none).is_err());
     }
 
     #[test]
