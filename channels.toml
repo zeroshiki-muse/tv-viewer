@@ -103,8 +103,47 @@ url = "https://channel.rakuten.co.jp/"
 backend = "selenium-chrome"
 
 # BEGIN RCHANNEL-TV (auto-updated by チャンネル更新)
-# Rチャンネル TV channels. Each entry opens the TV page and clicks
-# the channel tile (click_css); channels have no per-channel URL.
+
+# Rチャンネル TV age-restricted channels (genreId 14,
+# その他（年齢制限）, rating R15+), from the backend API
+# the TV page itself loads. Listed only: tv-viewer does
+# not play age-restricted content itself.
+
+[[web]]
+id = "rchannel-age-125"
+name = "セクシーエンタメチャンネル"
+url = "https://channel.rakuten.co.jp/tv?channel=125"
+backend = "selenium-chrome"
+genre = "年齢制限"
+
+[[web]]
+id = "rchannel-age-124"
+name = "おとなの歓楽街 by MEN'S NECO"
+url = "https://channel.rakuten.co.jp/tv?channel=124"
+backend = "selenium-chrome"
+genre = "年齢制限"
+
+[[web]]
+id = "rchannel-age-121"
+name = "アイドル・グラビア"
+url = "https://channel.rakuten.co.jp/tv?channel=121"
+backend = "selenium-chrome"
+genre = "年齢制限"
+
+[[web]]
+id = "rchannel-age-123"
+name = "刺激ストロング"
+url = "https://channel.rakuten.co.jp/tv?channel=123"
+backend = "selenium-chrome"
+genre = "年齢制限"
+
+[[web]]
+id = "rchannel-age-122"
+name = "映画（年齢制限あり）"
+url = "https://channel.rakuten.co.jp/tv?channel=122"
+backend = "selenium-chrome"
+genre = "年齢制限"
+
 # END RCHANNEL-TV
 
 # BEGIN TVER (auto-updated by チャンネル更新)
