@@ -1275,28 +1275,40 @@ impl eframe::App for ViewerApp {
             // horizontal_wrapped: 9 channels + stop + lock must not be
             // clipped at 960 px window width (ch27 was cut off before).
             ui.horizontal_wrapped(|ui| {
-                ui.label("地デジ:");
-                for ch in &channels {
-                    let selected = current_id.as_deref() == Some(ch.id.as_str());
-                    if ui
-                        .selectable_label(selected, format!("{} {}", ch.id, ch.name))
-                        .clicked()
-                    {
-                        let ch = ch.clone();
-                        self.start_channel(&ch);
+                // 1seg (地デジ) channels are only shown in the 総合
+                // genre; the stop / status / audio controls stay
+                // visible in every genre.
+                if self.genre_filter == "総合" {
+                    ui.label("地デジ:");
+                    for ch in &channels {
+                        let selected = current_id.as_deref() == Some(ch.id.as_str());
+                        // Status symbol in front of the channel name:
+                        // ● locked (green) / ○ syncing (yellow) for
+                        // the channel currently playing.
+                        let label = if selected && locked {
+                            egui::RichText::new(format!("● {} {}", ch.id, ch.name))
+                                .color(egui::Color32::GREEN)
+                        } else if selected && self.playing {
+                            egui::RichText::new(format!("○ {} {}", ch.id, ch.name))
+                                .color(egui::Color32::YELLOW)
+                        } else {
+                            egui::RichText::new(format!("{} {}", ch.id, ch.name))
+                        };
+                        if ui.selectable_label(selected, label).clicked() {
+                            let ch = ch.clone();
+                            self.start_channel(&ch);
+                        }
                     }
+                    ui.separator();
                 }
-                ui.separator();
                 if ui.button("停止").clicked() {
                     self.stop_playback();
                     self.status = "停止しました".to_string();
                 }
                 ui.separator();
-                if locked {
-                    ui.colored_label(egui::Color32::GREEN, "● ロック");
-                } else if self.playing {
-                    ui.colored_label(egui::Color32::YELLOW, "○ 同期中…");
-                } else {
+                // The lock/sync status lives on the playing channel's
+                // button; only the stopped state is shown here.
+                if !self.playing {
                     ui.label("○ 停止中");
                 }
                 ui.separator();
