@@ -306,8 +306,10 @@ const WIKIPEDIA_UA: &str =
 
 /// User-Agent for the Rチャンネル TV channels API (the backend API
 /// the TV page itself loads). A project UA, not a browser spoof.
+/// ASCII-only: a non-ASCII UA made ureq fail the request with
+/// "failed to parse header value".
 const RCHANNEL_API_UA: &str =
-    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; Rチャンネル channel list)";
+    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; R-channel channel list)";
 
 /// Parse a MediaWiki API response (query.pages) and report whether
 /// any returned page's wikitext contains an anime infobox
@@ -564,6 +566,33 @@ fn rchannel_api_json() -> Result<String> {
         .context("Rチャンネル channels API response unreadable")
 }
 
+/// Format a string as a TOML basic string (double-quoted). Unlike
+/// Rust's `{:?}` (Debug), this emits non-ASCII characters literally:
+/// Debug escapes e.g. U+3000 (ideographic space) as `\u{3000}`,
+/// which is not a valid TOML escape and broke channels.toml parsing
+/// (rchannel-129's name contains U+3000). TOML basic strings accept
+/// literal UTF-8; only `"`, `\`, and control characters need
+/// escaping.
+fn toml_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Map an Rチャンネル backend-API genreId to a tv-viewer genre.
 /// The API's genre names (genreName): 1 ニュース／報道, 2 スポーツ,
 /// 3 情報／ワイドショー, 4 ドラマ, 5 音楽, 6 バラエティ, 7 映画,
@@ -624,7 +653,7 @@ fn rchannel_all_ages_entries(json: &str) -> Result<String> {
         let genre = rchannel_genre(genre_id);
         entries.push_str("[[web]]\n");
         entries.push_str(&format!("id = \"rchannel-{id}\"\n"));
-        entries.push_str(&format!("name = {title:?}\n"));
+        entries.push_str(&format!("name = {}\n", toml_str(title)));
         entries.push_str(&format!(
             "url = \"https://channel.rakuten.co.jp/tv?channel={id}\"\n"
         ));
@@ -674,7 +703,7 @@ fn rchannel_age_entries(json: &str) -> Result<String> {
         }
         entries.push_str("[[web]]\n");
         entries.push_str(&format!("id = \"rchannel-age-{id}\"\n"));
-        entries.push_str(&format!("name = {title:?}\n"));
+        entries.push_str(&format!("name = {}\n", toml_str(title)));
         entries.push_str(&format!(
             "url = \"https://channel.rakuten.co.jp/tv?channel={id}\"\n"
         ));
@@ -1171,6 +1200,16 @@ mod tests {
         ]})
         .to_string();
         assert!(rchannel_all_ages_entries(&none).is_err());
+        // A name containing U+3000 (ideographic space) must be
+        // emitted literally, not as Rust Debug `\u{3000}` (invalid
+        // TOML). rchannel-129's real name contains U+3000.
+        let u3000 = serde_json::json!({"data": [
+            {"id": 129, "title": "　テスト", "genreId": 1, "order": 200}
+        ]})
+        .to_string();
+        let out = rchannel_all_ages_entries(&u3000).unwrap();
+        assert!(!out.contains("\\u{"));
+        assert!(out.contains("name = \"　テスト\""));
     }
 
     #[test]
