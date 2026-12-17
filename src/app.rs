@@ -1275,9 +1275,11 @@ impl eframe::App for ViewerApp {
             // horizontal_wrapped: 9 channels + stop + lock must not be
             // clipped at 960 px window width (ch27 was cut off before).
             ui.horizontal_wrapped(|ui| {
-                // 1seg (地デジ) channels are only shown in the 総合
-                // genre; the stop / status / audio controls stay
-                // visible in every genre.
+                // 1seg (地デジ) channels, and the stop / status /
+                // audio controls, are only shown in the 総合 genre:
+                // 1seg exists only there. This may revert if BS/CS
+                // channels are added later (they would need these
+                // controls in their own genre too).
                 if self.genre_filter == "総合" {
                     ui.label("地デジ:");
                     for ch in &channels {
@@ -1300,28 +1302,28 @@ impl eframe::App for ViewerApp {
                         }
                     }
                     ui.separator();
-                }
-                if ui.button("停止").clicked() {
-                    self.stop_playback();
-                    self.status = "停止しました".to_string();
-                }
-                ui.separator();
-                // The lock/sync status lives on the playing channel's
-                // button; only the stopped state is shown here.
-                if !self.playing {
-                    ui.label("○ 停止中");
-                }
-                ui.separator();
-                ui.label("音声:");
-                for mode in [AudioMode::Main, AudioMode::Sub, AudioMode::Stereo] {
-                    if ui
-                        .radio_value(&mut self.audio_mode, mode, mode.label())
-                        .changed()
-                    {
-                        log::info!("audio mode -> {}", mode.as_str());
-                        if let Err(e) = Config::save_audio_mode(&self.config_path, mode) {
-                            log::warn!("cannot save audio_mode: {e:#}");
-                            self.status = format!("音声モードの保存に失敗: {e:#}");
+                    if ui.button("停止").clicked() {
+                        self.stop_playback();
+                        self.status = "停止しました".to_string();
+                    }
+                    ui.separator();
+                    // The lock/sync status lives on the playing channel's
+                    // button; only the stopped state is shown here.
+                    if !self.playing {
+                        ui.label("○ 停止中");
+                    }
+                    ui.separator();
+                    ui.label("音声:");
+                    for mode in [AudioMode::Main, AudioMode::Sub, AudioMode::Stereo] {
+                        if ui
+                            .radio_value(&mut self.audio_mode, mode, mode.label())
+                            .changed()
+                        {
+                            log::info!("audio mode -> {}", mode.as_str());
+                            if let Err(e) = Config::save_audio_mode(&self.config_path, mode) {
+                                log::warn!("cannot save audio_mode: {e:#}");
+                                self.status = format!("音声モードの保存に失敗: {e:#}");
+                            }
                         }
                     }
                 }
