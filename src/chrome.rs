@@ -208,6 +208,11 @@ enum ChromeCmd {
     Navigate {
         url: String,
         user_agent: Option<String>,
+        /// CSS selector of an element to click after the navigation
+        /// lands (Rチャンネル TV channels have no per-channel URL;
+        /// the app opens the TV page and clicks the channel tile).
+        /// None = plain navigate.
+        click_css: Option<String>,
     },
     Eval {
         script: String,
@@ -301,9 +306,23 @@ impl ChromeBackend {
     /// (None = Chrome's default). Changing it restarts the session, so
     /// it only happens on a channel switch.
     pub fn navigate(&self, url: &str, user_agent: Option<&str>) {
+        self.navigate_with_click(url, user_agent, None);
+    }
+
+    /// Like `navigate`, but after the navigation lands, click the
+    /// element matching `click_css` (a WebDriver click, i.e. a trusted
+    /// user gesture). Used for channels with no per-channel URL
+    /// (Rチャンネル TV: open the TV page and click the channel tile).
+    pub fn navigate_with_click(
+        &self,
+        url: &str,
+        user_agent: Option<&str>,
+        click_css: Option<&str>,
+    ) {
         let cmd = ChromeCmd::Navigate {
             url: url.to_string(),
             user_agent: user_agent.map(|s| s.to_string()),
+            click_css: click_css.map(|s| s.to_string()),
         };
         if self.tx.send(cmd).is_err() {
             log::warn!("chrome driver thread is gone, cannot navigate to {url}");
@@ -746,7 +765,11 @@ async fn run_driver(
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(cmd) => match cmd {
-            ChromeCmd::Navigate { url, user_agent } => {
+            ChromeCmd::Navigate {
+                url,
+                user_agent,
+                click_css,
+            } => {
                 // A UA change needs a new session (UA is a launch arg).
                 if session.is_some() && session_ua != user_agent {
                     shutdown_session(&mut session).await;
@@ -797,6 +820,36 @@ async fn run_driver(
                     }
                     Err(_) => {
                         set_error(&state, format!("navigation to {url} timed out (45 s)"));
+                    }
+                }
+                // Channels with no per-channel URL (Rチャンネル TV):
+                // click the channel tile once the page has rendered.
+                // The page is a React app, so the element may not
+                // exist right after the load event; poll for it.
+                if let Some(sel) = click_css {
+                    if state.lock().unwrap().last_error.is_none() {
+                        match tokio::time::timeout(
+                            Duration::from_secs(30),
+                            click_css_selector(d, &sel),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {
+                                log::info!("chrome: clicked {sel} on {url}");
+                            }
+                            Ok(Err(e)) => {
+                                set_error(
+                                    &state,
+                                    format!("click {sel} failed on {url}: {e:#}"),
+                                );
+                            }
+                            Err(_) => {
+                                set_error(
+                                    &state,
+                                    format!("click {sel} timed out (30 s) on {url}"),
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -936,6 +989,30 @@ async fn create_session(
             .await
             .context("WebDriver::new timed out (30 s)")??;
     Ok(driver)
+}
+
+/// Click the element matching a CSS selector (WebDriver click, a
+/// trusted user gesture). Polls for the element (up to ~30 s via the
+/// caller's timeout) because React pages render asynchronously.
+async fn click_css_selector(driver: &WebDriver, selector: &str) -> Result<()> {
+    use thirtyfour::By;
+    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        match driver.find(By::Css(selector)).await {
+            Ok(elem) => {
+                elem.click().await?;
+                return Ok(());
+            }
+            Err(e) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(anyhow::anyhow!(
+                        "element {selector} not found: {e:#}"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
 }
 
 /// Click the first <video> element. A WebDriver click is a trusted user

@@ -24,6 +24,7 @@ use eframe::egui;
 
 use crate::audio::{AudioMode, AudioOutput};
 use crate::chrome::{self, ChromeBackend};
+use crate::refresh::{self, RefreshResult};
 use crate::servo::{self, ServoBackend};
 use crate::config::{Channel, Config, WebChannel};
 use crate::player::{AudioChunk, HwAccel, Player, PlayerEvent, ServiceInfo, StreamInfo, VideoFrame};
@@ -94,8 +95,9 @@ pub struct ViewerApp {
     /// the next frame once follow_chrome has run (or after a 2s
     /// fallback if the tile rect never appears). The hint is only a
     /// hint (the WM may override it); the X11 follow is what
-    /// positions the window reliably. (url, user-agent, queued at)
-    pending_chrome_navigate: Option<(String, Option<String>, Instant)>,
+    /// positions the window reliably.
+    /// (url, user-agent, click_css, queued at)
+    pending_chrome_navigate: Option<(String, Option<String>, Option<String>, Instant)>,
     /// This process's own X window id (the egui parent window),
     /// found lazily; used to raise Chrome just above the parent.
     parent_win: Option<u32>,
@@ -127,6 +129,13 @@ pub struct ViewerApp {
     audio_mode: AudioMode,
     /// channels.toml path, for saving audio_mode changes.
     config_path: std::path::PathBuf,
+    /// Selected genre filter ("すべて" = show all channels).
+    genre_filter: String,
+    /// Channel refresh (update button) in progress.
+    refresh_running: bool,
+    /// Refresh results from the background thread.
+    refresh_rx: MpscReceiver<RefreshResult>,
+    refresh_tx: Sender<RefreshResult>,
     playing: bool,
     file_mode: Option<String>,
 }
@@ -150,6 +159,7 @@ impl ViewerApp {
         // event from the previous player can never reach the GUI.)
         let (event_tx, event_rx) = std::sync::mpsc::sync_channel(32);
         let (audio_ev_tx, audio_ev_rx) = std::sync::mpsc::channel();
+        let (refresh_tx, refresh_rx) = std::sync::mpsc::channel();
         // Audio mode from channels.toml ("stereo" default); an unknown
         // value warns and falls back to stereo.
         let audio_mode = match config.audio_mode.as_deref() {
@@ -221,6 +231,10 @@ impl ViewerApp {
             audio_channels: 2,
             audio_mode,
             config_path,
+            genre_filter: "すべて".to_string(),
+            refresh_running: false,
+            refresh_rx,
+            refresh_tx,
             playing: false,
             file_mode: file_mode.clone(),
         };
@@ -363,8 +377,15 @@ impl ViewerApp {
         // of the (100,100) default. Fired from update() once the tile
         // rect is set (or after a 2s fallback). The hint is only a
         // hint; the X11 follow positions the window reliably.
-        self.pending_chrome_navigate =
-            Some((channel.url.clone(), ua, Instant::now()));
+        // Channels with no per-channel URL (Rチャンネル TV) also
+        // carry click_css: after the navigation lands, the driver
+        // clicks the channel tile.
+        self.pending_chrome_navigate = Some((
+            channel.url.clone(),
+            ua,
+            channel.click_css.clone(),
+            Instant::now(),
+        ));
         self.current_web = Some(channel.clone());
         self.current = None;
         self.playing = true; // drives the repaint loop (status polling)
@@ -412,6 +433,25 @@ impl ViewerApp {
         log::info!("servo channel -> {} {}", channel.id, channel.url);
     }
 
+    /// Start a channel-list refresh in a background thread (update
+    /// button): opens the sites with Selenium, fetches channel names +
+    /// IDs, rewrites channels.toml, and reloads the config. The result
+    /// arrives on refresh_rx and is applied in logic(). A refresh
+    /// already running is ignored.
+    fn start_refresh(&mut self) {
+        if self.refresh_running {
+            return;
+        }
+        self.refresh_running = true;
+        self.status = "チャンネルを更新中…".to_string();
+        let config_path = self.config_path.clone();
+        let tx = self.refresh_tx.clone();
+        std::thread::spawn(move || {
+            let result = refresh::run_refresh(&config_path);
+            let _ = tx.send(result);
+        });
+    }
+
     /// Close the Chrome backend (quit the session, stop chromedriver).
     /// Called when leaving a DRM channel, on stop, and on app exit.
     fn close_chrome(&mut self) {
@@ -441,6 +481,7 @@ impl ViewerApp {
             id: "file".to_string(),
             name: path.to_string(),
             freq_mhz: 0.0,
+            genre: None,
         };
         self.start_player(Box::new(receiver), channel);
     }
@@ -1071,17 +1112,37 @@ impl eframe::App for ViewerApp {
             // appears. Firing here (after follow_chrome) is what
             // makes the first Navigate see the tile rect.
             let fire = match &self.pending_chrome_navigate {
-                Some((_, _, since)) => {
+                Some((_, _, _, since)) => {
                     self.chrome_tile_rect.is_some()
                         || since.elapsed() >= Duration::from_secs(2)
                 }
                 None => false,
             };
             if fire {
-                if let Some((url, ua, _)) = self.pending_chrome_navigate.take() {
+                if let Some((url, ua, click_css, _)) =
+                    self.pending_chrome_navigate.take()
+                {
                     if let Some(chrome) = &self.chrome {
-                        chrome.navigate(&url, ua.as_deref());
+                        chrome.navigate_with_click(&url, ua.as_deref(), click_css.as_deref());
                     }
+                }
+            }
+        }
+        // Channel refresh: apply the background thread's result
+        // (new config + summary, or an error).
+        if let Ok(result) = self.refresh_rx.try_recv() {
+            self.refresh_running = false;
+            match result {
+                RefreshResult::Done { summary, config } => {
+                    if let Some(cfg) = config {
+                        self.config = cfg;
+                    }
+                    self.status = summary;
+                    log::info!("channel refresh done: {}", self.status);
+                }
+                RefreshResult::Failed { error } => {
+                    self.status = format!("チャンネル更新に失敗: {error}");
+                    log::warn!("channel refresh failed: {error}");
                 }
             }
         }
@@ -1167,10 +1228,43 @@ impl eframe::App for ViewerApp {
             .map(|r| r.is_locked())
             .unwrap_or(false);
         let current_id = self.current.as_ref().map(|c| c.id.clone());
-        let channels = self.config.channel.clone();
-        let web_channels = self.config.web.clone();
+        // Genre filter: "すべて" shows everything; otherwise only
+        // channels whose genre matches (1seg channels are all "総合").
+        let show_all = self.genre_filter == "すべて";
+        let channels: Vec<Channel> = self
+            .config
+            .channel
+            .iter()
+            .filter(|c| show_all || c.genre() == self.genre_filter)
+            .cloned()
+            .collect();
+        let web_channels: Vec<WebChannel> = self
+            .config
+            .web
+            .iter()
+            .filter(|w| show_all || w.genre() == self.genre_filter)
+            .cloned()
+            .collect();
+        // Genres present in the config, in GENRES order, plus "すべて".
+        let genres = available_genres(&self.config);
 
         egui::Panel::top("channels").show(ui, |ui| {
+            // Genre filter as radio buttons + channel refresh (update
+            // button). Radio buttons stay inside the parent window;
+            // a ComboBox popup is hidden behind the Chrome window,
+            // which sits on top of the parent.
+            ui.horizontal_wrapped(|ui| {
+                ui.label("ジャンル:");
+                for g in &genres {
+                    ui.radio_value(&mut self.genre_filter, g.clone(), g);
+                }
+                if ui.button("チャンネル更新").clicked() {
+                    self.start_refresh();
+                }
+                if self.refresh_running {
+                    ui.label("更新中…");
+                }
+            });
             // horizontal_wrapped: 9 channels + stop + lock must not be
             // clipped at 960 px window width (ch27 was cut off before).
             ui.horizontal_wrapped(|ui| {
@@ -1322,6 +1416,21 @@ impl eframe::App for ViewerApp {
             ui.ctx().request_repaint_after(self.next_repaint);
         }
     }
+}
+
+/// Genres present in the config, in GENRES order, with "すべて"
+/// (show all) first. Only genres that have at least one channel
+/// appear, so the radio buttons never offer an empty genre.
+fn available_genres(config: &Config) -> Vec<String> {
+    let mut out = vec!["すべて".to_string()];
+    for g in crate::config::GENRES {
+        if config.channel.iter().any(|c| c.genre() == *g)
+            || config.web.iter().any(|w| w.genre() == *g)
+        {
+            out.push(g.to_string());
+        }
+    }
+    out
 }
 
 /// egui key -> Windows virtual-key code for CEF key events.

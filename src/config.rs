@@ -23,6 +23,17 @@ pub struct Channel {
     pub id: String,
     pub name: String,
     pub freq_mhz: f64,
+    /// Genre for the genre filter. Absent = "総合"
+    /// (unclassifiable channels, e.g. all 1seg channels).
+    #[serde(default)]
+    pub genre: Option<String>,
+}
+
+impl Channel {
+    /// Genre of this channel ("総合" when unassigned).
+    pub fn genre(&self) -> &str {
+        self.genre.as_deref().unwrap_or("総合")
+    }
 }
 
 /// Internet TV / live streaming channel (CEF web view, or real Chrome
@@ -49,6 +60,14 @@ pub struct WebChannel {
     /// GStreamer, not adopted — kept as a fallback).
     #[serde(default)]
     pub backend: Option<String>,
+    /// Genre for the genre filter. Absent = "総合".
+    #[serde(default)]
+    pub genre: Option<String>,
+    /// CSS selector of an element to click after navigation (Rチャンネル
+    /// TV channels have no per-channel URL; the app opens the TV page
+    /// and clicks the channel tile). Absent = plain navigate.
+    #[serde(default)]
+    pub click_css: Option<String>,
 }
 
 impl WebChannel {
@@ -65,7 +84,43 @@ impl WebChannel {
             }
         }
     }
+
+    /// Genre of this channel ("総合" when unassigned).
+    pub fn genre(&self) -> &str {
+        self.genre.as_deref().unwrap_or("総合")
+    }
 }
+
+/// Known genres, in radio-button order. "総合" is the fallback for
+/// channels with no genre (all 1seg channels, and any web channel
+/// without a `genre` field). The list is based on Rチャンネル TV
+/// (https://channel.rakuten.co.jp/tv), whose genre tabs are (in
+/// page order) ニュース／報道, スポーツ, 情報／ワイドショー,
+/// ドラマ, 音楽, バラエティ, 映画, アニメ／特撮,
+/// ドキュメンタリー／教養, 趣味／教育, キッズ, その他（年齢制限）
+/// (verified 2026-12-17; "全57チャンネル"). Short names are used
+/// here so a genre is shared across services (e.g. ニュース covers
+/// Rチャンネル ニュース／報道 and YouTube Live News; アニメ covers
+/// Rチャンネル アニメ／特撮 and ABEMA アニメ). ゲーム / VTuber
+/// are added for the Niconico / Twitch / YouTube Live category
+/// entries. "その他（年齢制限）" is intentionally omitted.
+/// "すべて" is the filter's show-all pseudo-genre, not a channel genre.
+pub const GENRES: &[&str] = &[
+    "総合",
+    "ニュース",
+    "スポーツ",
+    "情報／ワイドショー",
+    "ドラマ",
+    "音楽",
+    "バラエティ",
+    "映画",
+    "アニメ",
+    "ドキュメンタリー／教養",
+    "趣味／教育",
+    "キッズ",
+    "ゲーム",
+    "VTuber",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
