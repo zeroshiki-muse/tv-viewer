@@ -1249,16 +1249,15 @@ impl eframe::App for ViewerApp {
         let genres = available_genres(&self.config);
 
         egui::Panel::top("channels").show(ui, |ui| {
-            // Genre filter + channel refresh (update button).
+            // Genre filter as radio buttons + channel refresh (update
+            // button). Radio buttons stay inside the parent window;
+            // a ComboBox popup is hidden behind the Chrome window,
+            // which sits on top of the parent.
             ui.horizontal_wrapped(|ui| {
                 ui.label("ジャンル:");
-                egui::ComboBox::from_id_salt("genre_filter")
-                    .selected_text(&self.genre_filter)
-                    .show_ui(ui, |ui| {
-                        for g in &genres {
-                            ui.selectable_value(&mut self.genre_filter, g.clone(), g);
-                        }
-                    });
+                for g in &genres {
+                    ui.radio_value(&mut self.genre_filter, g.clone(), g);
+                }
                 if ui.button("チャンネル更新").clicked() {
                     self.start_refresh();
                 }
@@ -1421,7 +1420,7 @@ impl eframe::App for ViewerApp {
 
 /// Genres present in the config, in GENRES order, with "すべて"
 /// (show all) first. Only genres that have at least one channel
-/// appear, so the dropdown never offers an empty genre.
+/// appear, so the radio buttons never offer an empty genre.
 fn available_genres(config: &Config) -> Vec<String> {
     let mut out = vec!["すべて".to_string()];
     for g in crate::config::GENRES {

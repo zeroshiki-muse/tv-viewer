@@ -146,6 +146,7 @@ name = "ABEMA NEWS"
 url = "https://abema.tv/now-on-air/abema-news"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ニュース"
 
 [[web]]
 id = "news-plus"
@@ -153,6 +154,7 @@ name = "ABEMA NEWS会見"
 url = "https://abema.tv/now-on-air/news-plus"
 backend = "selenium-chrome"
 user_agent = "windows-chrome"
+genre = "ニュース"
 
 [[web]]
 id = "abema-special"

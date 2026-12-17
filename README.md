@@ -154,8 +154,10 @@ GI 1/8 を受信側で適用する。
 
 ## ジャンル
 
-画面上部の「ジャンル:」ドロップダウンで選んだジャンルだけがチャンネル
+画面上部の「ジャンル:」ラジオボタンで選んだジャンルだけがチャンネル
 リストに表示される。「すべて」(既定) では全チャンネルが表示される。
+ドロップダウンは開くと別ウィンドウの Chrome に隠れてしまうため、
+常時表示のラジオボタンにした (2026-12-17)。
 ジャンルは `channels.toml` の各エントリの `genre` フィールドで決まり、
 ジャンルがないエントリ (1seg 全チャンネルなど) は「総合」になる。
 
@@ -176,7 +178,10 @@ News、アニメは Rチャンネル アニメ／特撮と ABEMA アニメ)。
   YouTube Live ゲーム (https://www.youtube.com/gaming)。
 - VTuber: ニコニコ生放送「VTuber」
   (https://live.nicovideo.jp/recent?tab=vtuber)。
-- ニュース: YouTube Live ニュース (https://www.youtube.com/news)。
+- ニュース: ABEMA の「NEWS」を含むチャンネル (ABEMA NEWS、ABEMA
+  NEWS会見。名前はそのまま。「NEWS」を除くと「ABEMA NEWS」が「ABEMA」
+  になり、既存の「ABEMA」(abema-anime、アニメ) と重なるため)、
+  YouTube Live ニュース (https://www.youtube.com/news)。
 - スポーツ: YouTube Live スポーツ (https://www.youtube.com/sports)。
 - ドラマ: ABEMA の「ドラマ」「時代劇」を含むチャンネル。名前から
   「ドラマ」を除く (「時代劇」は残す)。

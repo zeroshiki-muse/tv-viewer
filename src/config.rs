@@ -23,7 +23,7 @@ pub struct Channel {
     pub id: String,
     pub name: String,
     pub freq_mhz: f64,
-    /// Genre for the genre filter dropdown. Absent = "総合"
+    /// Genre for the genre filter. Absent = "総合"
     /// (unclassifiable channels, e.g. all 1seg channels).
     #[serde(default)]
     pub genre: Option<String>,
@@ -60,7 +60,7 @@ pub struct WebChannel {
     /// GStreamer, not adopted — kept as a fallback).
     #[serde(default)]
     pub backend: Option<String>,
-    /// Genre for the genre filter dropdown. Absent = "総合".
+    /// Genre for the genre filter. Absent = "総合".
     #[serde(default)]
     pub genre: Option<String>,
     /// CSS selector of an element to click after navigation (Rチャンネル
@@ -91,7 +91,7 @@ impl WebChannel {
     }
 }
 
-/// Known genres, in dropdown order. "総合" is the fallback for
+/// Known genres, in radio-button order. "総合" is the fallback for
 /// channels with no genre (all 1seg channels, and any web channel
 /// without a `genre` field). The list is based on Rチャンネル TV
 /// (https://channel.rakuten.co.jp/tv), whose genre tabs are (in

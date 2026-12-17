@@ -241,6 +241,10 @@ fn refresh_abema(backend: &mut ChromeBackend) -> Result<(String, usize)> {
 /// "ABEMA NEWSチャンネル"); that is stripped first, as in the
 /// 2026-12-15 shortening. Then "ドラマ"/"時代劇" -> ドラマ (strip
 /// "ドラマ", keep "時代劇"); "アニメ" -> アニメ (strip "アニメ").
+/// "NEWS" -> ニュース, but the name is kept as-is: stripping it from
+/// "ABEMA NEWS" would leave "ABEMA", colliding with the existing
+/// "ABEMA" (abema-anime, アニメ). "ABEMA NEWS" is the channel's
+/// brand name, so it stays.
 fn abema_genre_name(name: &str) -> (Option<&'static str>, String) {
     let base = name.replace("チャンネル", "");
     let short = |s: &str, drop: &str| {
@@ -254,6 +258,8 @@ fn abema_genre_name(name: &str) -> (Option<&'static str>, String) {
         (Some("ドラマ"), short(&base, "ドラマ"))
     } else if base.contains("アニメ") {
         (Some("アニメ"), short(&base, "アニメ"))
+    } else if base.contains("NEWS") {
+        (Some("ニュース"), tidy(&base))
     } else {
         (None, tidy(&base))
     }
@@ -377,9 +383,16 @@ mod tests {
             abema_genre_name("ドラマ映画チャンネル"),
             (Some("ドラマ"), "映画".to_string())
         );
+        // NEWS -> ニュース, but the name is kept: stripping "NEWS"
+        // from "ABEMA NEWS" would leave "ABEMA", colliding with the
+        // existing "ABEMA" (abema-anime, アニメ).
         assert_eq!(
             abema_genre_name("ABEMA NEWSチャンネル"),
-            (None, "ABEMA NEWS".to_string())
+            (Some("ニュース"), "ABEMA NEWS".to_string())
+        );
+        assert_eq!(
+            abema_genre_name("ABEMA NEWS会見チャンネル"),
+            (Some("ニュース"), "ABEMA NEWS会見".to_string())
         );
         assert_eq!(
             abema_genre_name("ABEMA SPECIALチャンネル"),
