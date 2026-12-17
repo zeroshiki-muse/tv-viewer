@@ -5,8 +5,9 @@
 // See CC0-1.0.txt for the full legal text.
 
 //! Channel-list refresh (the "チャンネル更新" button): opens the sites
-//! with Selenium (a throwaway Chrome profile, so the current playback
-//! is untouched), fetches channel names + IDs, rewrites the
+//! with Selenium headless (a throwaway Chrome profile, so the current
+//! playback is untouched and no browser window pops onto the
+//! desktop), fetches channel names + IDs, rewrites the
 //! auto-updated sections of channels.toml, and reloads the config.
 //!
 //! Sources (see README for the selectors):
@@ -67,7 +68,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         .with_context(|| format!("cannot read {}", config_path.display()))?;
     let profile = std::env::temp_dir().join("tv-viewer-chrome-refresh");
     let _ = std::fs::remove_dir_all(&profile);
-    let mut backend = ChromeBackend::start_with_profile(profile.clone())
+    // Headless: the refresh only fetches data, so no browser window
+    // must pop onto the user's desktop.
+    let mut backend = ChromeBackend::start_headless_with_profile(profile.clone())
         .context("cannot start Chrome for refresh")?;
     let mut notes: Vec<String> = Vec::new();
     let mut new_text = text.clone();

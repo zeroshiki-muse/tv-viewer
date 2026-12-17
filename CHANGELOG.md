@@ -2,6 +2,14 @@
 
 時系列で、新しいものが上に来る。現在の使い方は `README.md` を参照。
 
+## チャンネル更新のフォローアップ (2026-12-17)
+
+- 「チャンネル更新」ボタンの Chrome をヘッドレス化した
+  (src/chrome.rs、src/refresh.rs)。更新はデータ取得だけなので、
+  ブラウザウィンドウがデスクトップに表示されなくなった。
+  `ChromeBackend::start_headless_with_profile` を新設し、
+  `--headless=new` で起動する (再生用の Chrome は従来通り表示)。
+
 ## genre-channels を main にマージ + ジャンル判定の拡充 (2026-12-17)
 
 - genre-channels ブランチ (2d5e880、5ac94b7) を main (e3107cf) に

@@ -263,6 +263,17 @@ impl ChromeBackend {
     /// Start the backend with an explicit profile dir (tests use a
     /// throwaway dir so they do not touch the real profile).
     pub fn start_with_profile(profile_dir: PathBuf) -> Result<Self> {
+        Self::start_inner(profile_dir, false)
+    }
+
+    /// Start the backend headless (no visible Chrome window). Used
+    /// for the channel refresh, which only fetches data: the update
+    /// must not pop a browser window onto the user's desktop.
+    pub fn start_headless_with_profile(profile_dir: PathBuf) -> Result<Self> {
+        Self::start_inner(profile_dir, true)
+    }
+
+    fn start_inner(profile_dir: PathBuf, headless: bool) -> Result<Self> {
         if !available() {
             anyhow::bail!(
                 "selenium-chrome backend unavailable: need google-chrome and chromedriver in PATH (official Google Chrome for Linux is x86_64 only)"
@@ -273,7 +284,7 @@ impl ChromeBackend {
         let st = state.clone();
         let handle = std::thread::Builder::new()
             .name("chrome-driver".to_string())
-            .spawn(move || driver_thread(rx, st, profile_dir))
+            .spawn(move || driver_thread(rx, st, profile_dir, headless))
             .context("cannot spawn chrome driver thread")?;
         let mut backend = Self {
             tx,
@@ -437,7 +448,12 @@ fn free_port() -> u16 {
         .unwrap_or(9515)
 }
 
-fn driver_thread(rx: Receiver<ChromeCmd>, state: Arc<Mutex<ChromeState>>, profile_dir: PathBuf) {
+fn driver_thread(
+    rx: Receiver<ChromeCmd>,
+    state: Arc<Mutex<ChromeState>>,
+    profile_dir: PathBuf,
+    headless: bool,
+) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -448,7 +464,7 @@ fn driver_thread(rx: Receiver<ChromeCmd>, state: Arc<Mutex<ChromeState>>, profil
             return;
         }
     };
-    rt.block_on(run_driver(rx, state, profile_dir));
+    rt.block_on(run_driver(rx, state, profile_dir, headless));
 }
 
 /// X11 window-follow state, owned by the driver thread.
@@ -682,6 +698,7 @@ async fn run_driver(
     rx: Receiver<ChromeCmd>,
     state: Arc<Mutex<ChromeState>>,
     profile_dir: PathBuf,
+    headless: bool,
 ) {
     let chromedriver = match chromedriver_binary() {
         Some(p) => p,
@@ -787,6 +804,7 @@ async fn run_driver(
                         &chrome_bin,
                         &url,
                         geometry,
+                        headless,
                     )
                     .await
                     {
@@ -953,6 +971,7 @@ async fn create_session(
     chrome_bin: &str,
     url: &str,
     geometry: Option<(i32, i32, u32, u32)>,
+    headless: bool,
 ) -> Result<WebDriver> {
     // Initial window rect: the tile's rect when known (the driver
     // thread snaps the window onto the tile once it appears), else a
@@ -966,11 +985,18 @@ async fn create_session(
     let mut caps = DesiredCapabilities::chrome();
     caps.set_binary(chrome_bin)?;
     caps.add_arg(&format!("--user-data-dir={}", profile_dir.display()))?;
-    // App mode: no tabs / address bar, just the page. Decorations
-    // are stripped after launch (see WinState::discover).
-    caps.add_arg(&format!("--app={url}"))?;
+    if headless {
+        // Headless (refresh only): no visible window. Navigation
+        // and eval work the same; --app is skipped (the driver
+        // always goto()s the URL anyway).
+        caps.add_arg("--headless=new")?;
+    } else {
+        // App mode: no tabs / address bar, just the page. Decorations
+        // are stripped after launch (see WinState::discover).
+        caps.add_arg(&format!("--app={url}"))?;
+        caps.add_arg(&format!("--window-position={gx},{gy}"))?;
+    }
     caps.add_arg(&format!("--window-size={gw},{gh}"))?;
-    caps.add_arg(&format!("--window-position={gx},{gy}"))?;
     caps.add_arg("--no-first-run")?;
     // Hide the automation flag so sites see a normal Chrome
     // (navigator.webdriver would otherwise be true).
