@@ -223,7 +223,9 @@ impl Config {
         let home = std::env::var("HOME").ok().map(PathBuf::from);
         Config::find_config_in(
             arg,
-            Path::new("."),
+            // Empty cwd_dir: join() then yields plain "channels.toml",
+            // as before (not "./channels.toml").
+            Path::new(""),
             home.as_deref(),
             Path::new(Self::SYSTEM_CONFIG),
         )
