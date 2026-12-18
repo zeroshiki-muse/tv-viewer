@@ -73,6 +73,15 @@
 - インストール: `make install` (既定 PREFIX は `~/.local`。インストール済み
   `channels.toml` は保持される。`make install FEATURES=cef` で CEF ランタイム
   も入る)
+- deb: `./scripts/build-deb.sh` で `tvjp_0.2.0-1_amd64.deb` と
+  `tvjp-debug_0.2.0-1_all.deb` を `deb/` に作る (git 管理外)。
+  `sudo dpkg -i` での実インストールテストはできないため、dpkg-deb
+  での検証と展開後のスモークテストで代用する。
+- channels.toml の探索順: `--channels` 引数 → `./channels.toml` →
+  `~/tvjp/channels.toml` → `/usr/share/tvjp/channels.toml` (deb の既定)
+  → 実行ファイルの隣。システム既定から読んだ場合は初回起動時に
+  `~/tvjp/channels.toml` へコピーする (`src/config.rs` の
+  `writable_config`。コピー失敗時は読み取り専用で継続する)。
 - 1seg 回帰テスト: 録画 ch27 TS のヘッドレス復号が 424 フレームであること。
 - DRM テスト: 既定は代表 5 チャンネルの軽量化テスト
   (`TVJP_FULL_DRM_TEST=1` で全チャンネル)。

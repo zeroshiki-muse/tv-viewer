@@ -48,6 +48,30 @@ Programs」を選んで起動できます。`~/.local/bin` が PATH に入って
 sudo make install PREFIX=/usr/local
 ```
 
+deb パッケージで入れる場合:
+
+```sh
+sudo dpkg -i tvjp_0.2.0-1_amd64.deb
+```
+
+deb は次を入れます: バイナリ (`/usr/bin/tvjp`、旧名 `tv-viewer` は
+シンボリックリンク)、ワンセグ再生部 (`/usr/lib/tvjp/libtv_player.so`)、
+ランチャー、アイコン、設定の既定 (`/usr/share/tvjp/channels.toml`)。
+初回起動時に設定の既定が `~/tvjp/channels.toml` にコピーされ、以後は
+そちらを使います (アップグレードで上書きされません)。
+
+ワンセグ視聴には、別途 FFmpeg のライブラリと gr-isdbt-jp が必要です
+(deb の Suggests)。FFmpeg のライブラリは apt で入れられます:
+
+```sh
+sudo apt install libavformat62 libavcodec62 libavdevice62 libswscale9 libswresample6 libavutil60
+```
+
+gr-isdbt-jp は apt リポジトリにないため、GitHub のリリースページから
+deb を入れてください。chromedriver は deb に含まれないため、
+`~/.local/bin/chromedriver` などに別途用意してください。詳しい設計は
+[SPEC.md](SPEC.md) を参照してください。
+
 アンインストール:
 
 ```sh

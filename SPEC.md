@@ -124,6 +124,60 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 
 パッケージング用にステージングする場合: `make install DESTDIR=/tmp/stage`
 
+## deb パッケージ
+
+`scripts/build-deb.sh` でバイナリ deb を組み立てる
+(`tvjp_0.2.0-1_amd64.deb` と `tvjp-debug_0.2.0-1_all.deb` を `deb/` に作る。
+deb ファイルは git 管理外)。PPA 向けのソースパッケージではなく、
+シンプルなバイナリ deb である。Rust の依存関係 (thirtyfour、eframe、
+tokio など) はビルド時に cargo が解決してバイナリに組み込むため、
+deb 化では個別のパッケージ化は不要。PPA をやることになったらそのときに
+ソースパッケージ化する (control ファイルの内容やファイル配置は流用できる)。
+
+- バージョン: Cargo.toml のバージョン (0.2.0) に Debian リビジョン -1
+  を付けたもの (0.2.0-1)。スクリプトが Cargo.toml から読む。
+- ビルド: ubuntu-sub 上で `cargo build --workspace --release`。
+  非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
+  `export PATH="$HOME/.cargo/bin:$PATH"` する。バイナリは
+  `RUSTFLAGS="--remap-path-prefix=$HOME=/build"` でビルドし、埋め込まれる
+  パスから個人パス (`/home/muse/...`) を除く。依存クレートのパニック位置
+  文字列が cargo registry の絶対パスを含むため、通常ビルドではバイナリに
+  1000 件超の `/home/muse` 文字列が入る。スクリプトはビルド後に
+  `strings` で確認し、残っていれば失敗させる。
+- `tvjp` の内容:
+  - `/usr/bin/tvjp` (バイナリ)、`/usr/bin/tv-viewer` (tvjp へのシンボリックリンク)
+  - `/usr/lib/tvjp/libtv_player.so`
+  - `/usr/share/applications/tvjp.desktop`、`/usr/share/icons/hicolor/scalable/apps/tvjp.svg`
+  - `/usr/share/tvjp/channels.toml` (既定の channels.toml。conffile にはしない)
+  - `/usr/share/doc/tvjp/` に README.md、CHANGELOG.md、CC0-1.0.txt、copyright
+  - control: Depends は `google-chrome-stable | chromium-browser`。
+    libav* (libavformat62、libavcodec62、libavdevice62、libswscale9、
+    libswresample6、libavutil60) と gr-isdbt-jp は Suggests
+    (Recommends ではない)。postinst は update-desktop-database と
+    gtk-update-icon-cache (利用可能な場合)。ldconfig は不要
+    (libtv_player.so は dlopen で読み込むため、リンクはしない)。
+- `tvjp-debug` の内容 (Architecture: all、スクリプトだけのため):
+  - `/usr/bin/tvjp-gui-debug` (scripts/gui-debug.sh のコピー)
+  - `/usr/share/doc/tvjp-debug/README` (簡単な使い方)
+  - control: Depends は `tvjp, xvfb, maim, xdotool, x11-utils`。
+- CEF は既定で無効のため、CEF ランタイムも WidevineCdm も含めない。
+  FEATURES に cef を含むビルドはスクリプトが拒否する。
+- 組み立ては `dpkg-deb --root-owner-group -b` (root 以外でビルドしても
+  ファイルの所有者が root:root になるようにする)。
+- 検証: `dpkg-deb --info` / `--contents` で control とファイル配置を確認し、
+  `dpkg-deb -x` で展開して `tvjp --diagnostics` のスモークテストを行う。
+  lintian は検証環境に未インストールのため実行していない。
+  `sudo dpkg -i` での実インストールテストはできない (muse にパスワードなし
+  sudo がないため)。実インストールテストは Kimura の仕事。
+- channels.toml のシステム既定パス: 探索順は `--channels` 引数 →
+  `./channels.toml` → `~/tvjp/channels.toml` (旧名も) →
+  `/usr/share/tvjp/channels.toml` → 実行ファイルの隣。
+  システム既定から読み込んだ場合は、GUI 起動時に初回だけ
+  `~/tvjp/channels.toml` へコピーし、以後はユーザー側のコピーを使う
+  (`src/config.rs` の `writable_config`。コピーに失敗した場合は
+  警告ログを出して読み取り専用で継続し、クラッシュしない)。
+  ヘッドレスモード (`--diagnostics` など) ではコピーしない。
+
 ## 起動方法
 
 ```sh
