@@ -1,0 +1,692 @@
+# TVJP — Television Viewer for Japanese Programs
+
+このファイルは開発者向けの詳細仕様書 (SPEC) です。エンドユーザー向けの簡易な説明は README.md を参照してください。
+
+RTL-SDR + gr-isdbt-jp (rx1seg) で受信したワンセグ放送をリアルタイムで表示するアプリ。
+受信部と再生部は分離されており、再生部は MPEG-TS を入力として受け取るだけ
+なので、ワンセグでも (将来の) フルセグでも同じものが使える。
+さらに、実 Google Chrome (selenium-chrome バックエンド) で、
+インターネットTV・ライブ配信 (Rチャンネル、TVer ライブ、ABEMA、YouTube Live、
+NHK ONE (NHK G / NHK E)、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で
+見られる。CEF (Chromium Embedded Framework) の組み込み Web ビューと
+Servo はフォールバックとしてコードは残してあるが、既定のビルドでは
+コンパイルされない (Cargo の `cef` / `servo` feature で opt-in。
+下記「Webチャンネル」参照)。
+
+## 動作環境
+
+- Ubuntu 26.04 (検証環境): ワンセグ視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tvjp 自体は起動し、Web チャンネルは視聴できる (ワンセグのみ利用不可。詳細は下記「ワンセグ再生部 (libtv_player.so)」参照)
+- Web チャンネルにはブラウザ (Google Chrome または chromium-browser)
+  と chromedriver が必要 (selenium-chrome バックエンド。Google Chrome
+  の Widevine CDM を使う。TVer / ABEMA / NHK ONE の DRM 保護ストリーム
+  も Google Chrome で見る。chromium-browser には Widevine CDM がない
+  ため DRM は再生できないが、H.264/MSE の非 DRM チャンネルは見られる)。
+  Google Chrome の Linux 版は公式には x86_64 のみ (32bit 版は廃止済み、
+  ARM64 の公式ビルドなし。ARM では Chromium はあるが実 Chrome はない)。
+  ブラウザの探索順は `TVJP_CHROME` (旧 `TV_VIEWER_CHROME` も読む) → `/opt/google/chrome/chrome`
+  → `chromium-browser` (PATH) → `/snap/bin/chromium`。
+  Chromium の場合は chromedriver も snap のもの (`/usr/bin/chromedriver`)
+  を使い、プロファイルは `~/snap/chromium/common/tvjp-chrome`
+  (snap からは実 `~/.cache` に書けないため) に置く。旧プロファイル
+  `~/snap/chromium/common/tv-viewer-chrome` があり新プロファイルが
+  なければ、旧プロファイルを使う。
+- CEF バックエンドを使う場合のみ CEF ランタイムが必要
+  (`~/.local/share/cef` に置くか、`CEF_PATH` で指定する。
+  `scripts/bundle_cef.sh` で実行ファイルの隣に束ねることもできる)。
+  ただし CEF は既定のビルドではコンパイルされない
+  (`--features cef` で有効化。`make install FEATURES=cef`)。
+- Rust 1.100.1 (`~/.cargo/bin/cargo`)
+- 受信には gr-isdbt-jp の C++ スタンドアロン `rx1seg` を使う (Python は不要)。
+  `rx1seg` は次の順に探す:
+  1. 環境変数 `ISDBT_RX1SEG` (存在するパスのみ有効)
+  2. `PATH` 中の `rx1seg` (gr-isdbt-jp の .deb は `/usr/bin/rx1seg` に入れる)
+  3. 実行ファイルからの相対パス: リポジトリの隣に置いた
+     `<repo>/../gr-isdbt-jp/build/apps/rx1seg`、またはリポジトリ内の
+     `<repo>/gr-isdbt-jp/build/apps/rx1seg` (実行ファイルは
+     `<repo>/target/{release,debug}/tvjp` にあるものとする)
+  4. カレントディレクトリからの相対パス: `gr-isdbt-jp/build/apps/rx1seg`、
+     `../gr-isdbt-jp/build/apps/rx1seg`
+  想定する配置は、gr-isdbt-jp の .deb をインストールする形。ビルドツリーから
+  使う場合は、2つのリポジトリを並べて置く形:
+  ```
+  <parent>/
+    tvjp/      (このリポジトリ)
+    gr-isdbt-jp/    (ビルド済み。build/apps/rx1seg があること)
+  ```
+  どれも見つからない場合はワンセグを利用不可とし、tvjp 自体は起動して Web チャンネルを視聴できる。ワンセグチャンネルを選ぶと「rx1segが見つかりません」と表示し、クラッシュしない。旧 Python フローグラフ用の
+  `ISDBT_GRISDBT_BUILD` は不要になった。
+- Rust 1.100.1 (`~/.cargo/bin/cargo`)
+
+## ビルド
+
+```sh
+cd ~/tvjp
+cargo build --workspace --release
+```
+
+> `--workspace` が必須。ルートはパッケージ兼ワークスペースルートのため、素の `cargo build` では tvjp だけがビルドされ、`libtv_player.so` (player クレート) がビルドされない。
+>
+> CEF / Servo は既定ではコンパイルされない (Cargo の `cef` / `servo`
+> feature で opt-in)。有効化するには `cargo build --workspace --release
+> --features cef,servo` とする。`make install FEATURES=cef` でもよい
+> (FEATURES に cef を含む場合のみ CEF ランタイムもインストールされる)。
+
+### ワンセグ再生部 (libtv_player.so) — FFmpeg がなくても起動する
+
+ワンセグの TS 分離・H.264/AAC 復号・リサンプル・スケール (FFmpeg) は、別クレート `player/` (tv-player 0.1.0) を cdylib (`libtv_player.so`) としてビルドし、メインバイナリは FFmpeg を直接リンクしない。ワンセグ視聴開始時に `libloading` (dlopen) で読み込む。読み込みに失敗しても tvjp 自体は起動し、Web チャンネルは視聴できる。ワンセグは利用不可となり、その旨を地デジ欄とステータス行に表示する。
+
+- 検索順: `TVJP_PLAYER_LIB` (旧 `TV_VIEWER_PLAYER_LIB` も読む。指定時はフォールバックなし) → 実行ファイルの隣 (`<exe-dir>/libtv_player.so`) → `<exe-dir>/../lib/tvjp/libtv_player.so` → `/usr/lib/tvjp/libtv_player.so` → `/usr/local/lib/tvjp/libtv_player.so` (各段で旧 `lib/tv-viewer/` の場所もフォールバックとして探す)。ABI バージョンを確認し、合わなければ読み込まない (FFmpeg のバージョン違いは読み込み失敗にとどまり、起動には影響しない)。
+- `make install` はバイナリと一緒に `$(PREFIX)/lib/tvjp/libtv_player.so` にインストールする (既定 `~/.local/lib/tvjp/`)。
+- VA-API (`--hwaccel vaapi`) も FFmpeg 経由のため、FFmpeg がない場合は VA-API も利用できない。
+- ライセンス境界は維持する: FFmpeg は LGPL、tvjp の Rust コードは CC0、rx1seg は GPL の別プロセス。
+
+CEF (`--features cef` を指定した場合のみ) は初回ビルド時に自動でダウンロードされる (`~/.local/share/cef` に置くと
+次回以降のビルドが速くなる。`cef-rs` リポジトリの `export-cef-dir` で作れる)。
+実行時に CEF ランタイムが必要なため、バイナリの隣に束ねる:
+
+```sh
+./scripts/bundle_cef.sh   # libcef.so や .pak、Widevine CDM (あれば) を target/release/ にコピー
+```
+
+## インストール
+
+```sh
+cd ~/tvjp
+make install   # ~/.local/bin に入る (sudo 不要)
+```
+
+`make install` は次を入れる:
+
+- バイナリ: `~/.local/bin/tvjp`
+- CEF ランタイム (FEATURES に `cef` を含む場合のみ): `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと。既定の `make install` ではインストールされない)
+- Widevine CDM: `/opt/google/chrome/WidevineCdm` へのシンボリックリンクを置く (複製しない。DRM サービスに必要。Chrome 側に CDM が無い場合は `target/release/WidevineCdm` へのリンクにフォールバックする。なければ DRM は再生できない)
+- ランチャー: `~/.local/share/applications/tvjp.desktop`
+- アイコン: `~/.local/share/icons/hicolor/scalable/apps/tvjp.svg`
+- 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tvjp のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
+
+インストール後はアプリメニューから「TVJP - Television Viewer for Japanese Programs」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
+
+Web チャンネル用の chromedriver は `make install` では入らない。別途用意すること (`~/.local/bin/chromedriver` など。詳細は「Webチャンネル」の節を参照)。
+
+システム全体に入れる場合 (sudo が必要):
+
+```sh
+sudo make install PREFIX=/usr/local
+```
+
+アンインストール:
+
+```sh
+make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付けること
+```
+
+アンインストールしても `channels.toml`（GUIで保存した音声モード等の設定）は残ります。不要な場合は手動で削除してください。
+
+パッケージング用にステージングする場合: `make install DESTDIR=/tmp/stage`
+
+## 起動方法
+
+```sh
+# ライブ視聴 (ch27 NHK G で自動起動)
+./target/release/tvjp
+
+# 録画TSファイルの再生
+./target/release/tvjp --file <録画TSファイル>
+
+# ヘッドレス復号テスト (GUIなしで復号し、1枚PNGを保存)
+./target/release/tvjp --play-file <ts> --png-out /tmp/frame.png
+
+# ヘッドレス受信テスト (GUIなしで約20秒受信し、パケット数・sync率を表示)
+./target/release/tvjp --live-test ch27 20
+
+# ヘッドレス受信+復号テスト (最初のフレームが出てから20秒ぶん復号し、PNGを保存)
+./target/release/tvjp --live-decode ch27 20
+```
+
+デスクトップで使う場合: `make install` 後はアプリメニューから「TVJP - Television Viewer for Japanese Programs」を選んで起動できる。ターミナルから上記のコマンドで起動することもできる。
+初回起動・チャンネル切替から映像が出るまで 10〜25 秒ほどかかる
+(rx1seg 起動 + TMCC ロック + ストリーム判定のため)。
+音声は ALSA の既定出力 (48kHz ステレオ) から出る。
+
+## VA-API ハードウェア復号 (オプション、既定はソフトウェア復号)
+
+Haswell iGPU の VA-API で H.264 復号できる (ドライバ Intel i965 2.4.1、
+`VAProfileH264ConstrainedBaseline/Main/High` の VLD に対応)。
+有効化は2通り (CLI が優先):
+
+```sh
+./target/release/tvjp --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
+# または channels.toml に hwaccel = "vaapi" と書く (永続化)
+```
+
+要件: `/dev/dri/renderD128` が読めること (render ノードへのアクセス権が必要)。
+デバイスは環境変数 `ISDBT_VAAPI_DEVICE` で変更できる。
+dpkg 上 `i965-va-driver` は not-installed と表示される環境でも、
+`/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so` が存在すれば動く。
+
+フォールバック: VA-API の初期化・オープンに失敗したら警告を出して
+ソフトウェア復号に切り替わる (クラッシュ・終了しない)。
+画面の状態行には実際に使われているデコーダが「VA-API」/「ソフトウェア」
+と表示される (フレームから判定したもの)。
+
+注意: ワンセグ (320x180) では CPU 使用率の差はほとんどない。フルセグ
+(1920x1080) や弱い CPU で効いてくる想定。Xvfb 上の GUI でも VA-API は
+使える (render ノードを直接使うため)。
+
+## チャンネル
+
+`channels.toml` に 9ch (ch18 tvk / ch20 TOKYO MX / ch21 フジ / ch22 TBS /
+ch23 テレ東 / ch24 テレ朝 / ch25 日テレ / ch26 NHK E / ch27 NHK G)。
+ドングルの周波数誤差 -75ppm の補正 (`指定周波数 = 中心周波数 × (1 - 75e-6)`) と
+GI 1/8 を受信側で適用する。
+
+## ジャンル
+
+画面上部の「ジャンル:」ラジオボタンで選んだジャンルだけがチャンネル
+リストに表示される。既定は「総合」。
+ドロップダウンは開くと別ウィンドウの Chrome に隠れてしまうため、
+常時表示のラジオボタンにした (2026-12-17)。
+ジャンルは `channels.toml` の各エントリの `genre` フィールドで決まり、
+ジャンルがないエントリ (ワンセグ全チャンネルなど) は「総合」になる。
+
+ジャンルの一覧は Rチャンネル TV (https://channel.rakuten.co.jp/tv) の
+ジャンルタブをベースにしている (2026-12-17 確認: ニュース／報道,
+スポーツ, 情報／ワイドショー, ドラマ, 音楽, バラエティ, 映画,
+アニメ／特撮, ドキュメンタリー／教養, 趣味／教育, キッズ,
+その他（年齢制限）; 「全57チャンネル」)。短い名前でサービスをまたいで
+共有する (例: ニュースは Rチャンネル ニュース／報道と YouTube Live
+News、アニメは Rチャンネル アニメ／特撮と ABEMA アニメ)。
+ABEMA の CM チャンネル (CM 専用のチャンネル) は「情報」に入り、
+「年齢制限」には Rチャンネル TV の年齢制限チャンネル (5ch) が入る
+(一覧に表示するのみで、年齢制限の内容自体は tvjp では再生しない)。
+VTuber はニコニコ生放送のカテゴリ用に追加した。
+ジャンルの再編 (2026-12-17): 映画はドラマに、バラエティは情報に、
+キッズはアニメに、ゲームは趣味に統合し、情報／ワイドショーは情報に、
+ドキュメンタリー／教養は教養に、趣味／教育は趣味に改名した。
+「その他」ジャンルはなくした。現在のジャンルは 11 個:
+総合、ニュース、スポーツ、情報、ドラマ、音楽、アニメ、教養、趣味、
+VTuber、年齢制限。
+
+割り当て (`channels.toml`):
+- 趣味: Twitch、ニコニコ生放送「ゲーム」
+  (https://live.nicovideo.jp/recent?tab=live)、「ニコ生ゲーム」
+  (https://site.live.nicovideo.jp/recent/namagame.html)、
+  YouTube Live ゲーム (https://www.youtube.com/gaming)。
+  ABEMA の「麻雀」「将棋」「釣り」を含むチャンネルも趣味。
+  Rチャンネル TV の「趣味／教育」も趣味になる。
+- VTuber: ニコニコ生放送「VTuber」
+  (https://live.nicovideo.jp/recent?tab=vtuber)。
+- ニュース: ABEMA の「NEWS」または「ニュース」を含むチャンネル
+  (ABEMA NEWS、ABEMA NEWS会見。名前はそのまま。「NEWS」を除くと
+  「ABEMA NEWS」が「ABEMA」になり、既存の「ABEMA」(abema-anime、
+  アニメ) と重なるため)、YouTube Live ニュース (チャンネルごとに展
+  開。ライブタブの「ライブ配信中 - ニュース」シェルフから「チャンネ
+  ル更新」で取得。2026-12-18 は 12ch)、TBS FREE (ライブは 24時間ニュース)。
+- スポーツ: YouTube Live スポーツ (https://www.youtube.com/sports)、
+  ABEMA の「SPORTS」「格闘」「プロレス」「競輪」「オートレース」
+  「BOATRACE」「ボートレース」を含むチャンネル。「釣り」は趣味に移した。
+- ドラマ: ABEMA の「ドラマ」「時代劇」「コメディ」「ロマンス」を
+  含むチャンネル。名前から「ドラマ」を除く (「時代劇」は残す)。
+  Rチャンネル TV の「映画」もドラマになる。
+- アニメ: ABEMA の「アニメ」「異世界」「ファンタジー」「ジャンプ」
+  を含むチャンネル。名前から「アニメ」を除く。「ジャンプ」は広すぎる
+  可能性があるため、ソースに注釈あり。名前から決まらないチャンネルは
+  Wikipedia でアニメ判定する (後述)。
+  Rチャンネル TV の「アニメ／特撮」「キッズ」もアニメになる。
+- 音楽: ABEMA の「HIPHOP」を含むチャンネル。
+- 情報: ABEMA の CM チャンネル (「CM」を含むチャンネル名。CM 専用の
+  チャンネルが対象で、コマーシャル一般のことではない。特定のジャンルが
+  決まる名前はそちらが優先される)。
+  Rチャンネル TV の「情報／ワイドショー」「バラエティ」も情報になる。
+- 教養: Rチャンネル TV の「ドキュメンタリー／教養」が教養になる。
+- 年齢制限: Rチャンネル TV の年齢制限チャンネル (5ch。バックエンド
+  API から取得する。後述)。一覧に表示するのみで、年齢制限の内容自体は
+  tvjp では再生しない。将来の CS 対応でもこのジャンルを使う。
+- TVer の地上波系列 (日テレ系、テレ朝系、TBS系、テレ東系、フジ系)
+  はジャンルキーワードがないため「総合」になる。
+
+ジャンル内での並び順は、国内 → 海外 → アジア → 韓国 → 中国 → 英語
+(キーワードは実際のチャンネル名から決めた。「海外ドラマ映画」
+が海外、「アジアドラマ」がアジア、「韓国…」が韓国、「中国…」が中国、
+「[英語]…」が英語で最後、それ以外は国内。「K」を
+接頭辞に持つ名前 (「K WORLD」など) も韓国にする)。
+
+### チャンネル更新ボタン
+
+画面上部の「チャンネル更新」ボタンを押すと、サイトを Selenium
+(使い捨ての Chrome プロファイル) で開いてチャンネル名と ID を
+取得し、`channels.toml` の自動更新セクションを書き換えて再読み込み
+する。ABEMA は API (https://api.abema.io/v1/channels) から取得し、
+ジャンル判定と名前短縮も適用する。ジャンルが名前から決まらない
+チャンネルは、日本語版 Wikipedia (MediaWiki API) でアニメ判定する
+(「Infobox animanga」または「TVAnime」があればアニメ。「[名前]」と
+「[名前] (アニメ)」の両方を検査)。ABEMA API にはジャンル情報はない。
+Rチャンネル TV のチャンネルは、TV ページが読み込むバックエンド API
+(https://backendapi.channel.rakuten.co.jp/platform/content/channels?platform=WEB)
+から取得する (全年齢 53ch + 年齢制限 5ch)。ジャンルは API の genreId
+から決める (1 ニュース、2 スポーツ、3 情報、4 ドラマ、
+5 音楽、6 情報、7 ドラマ、8 アニメ、9 教養、
+11 趣味、13 アニメ、14 年齢制限)。TV ページの
+`div.chakra-skeleton > img` の alt は番組タイトルしか取れないため
+(後述)、件数だけ報告する。TVer は各系列の
+安定した URL (日テレ系 /live/ntv、テレ朝系 /live/ex、TBS系 /live/tbs、
+テレ東系 /live/tx、フジ系 /live/cx) で切り替える。TBS FREE / NHK は
+チャンネル名を抽出して結果に表示するだけ (URL は変わらないため
+書き換えない)。TBS FREE の抽出は `.sliderRefocus` の aria-label を
+使う (ライブは 24時間ニュースのみ)。TVer のチャンネル数は決め打ち
+しない (独立局が増える可能性があるため)。
+
+Rチャンネル TV の注意: `div.chakra-skeleton > img` の alt 属性は
+チャンネル名ではなく現在放送中の番組タイトルである
+(2026-12-17 確認: alt の一覧が番組表の番組タイトルと一致)。
+そのため Rチャンネル TV のチャンネルごとのエントリは alt からは
+作れない。ジャンル選択の `<select name="ジャンル">` が自動操作では
+再フィルタされない (JS での value 代入、WebDriver クリック、
+ポップアップ除去のいずれも 52ch の既定表示のまま) ため、TV ページが
+読み込むバックエンド API から名前・ID・ジャンルを取得してエントリを
+作る (全年齢 53ch + 年齢制限 5ch、genreId 14 は R15+;
+`?channel=<id>` が各チャンネルの URL)。年齢制限チャンネルは一覧に
+表示するのみで、年齢制限の内容自体は tvjp では再生しない。
+チャンネル名は API のものをそのまま使う (「日テレNEWSセレクト
+グルメや生活情報、ニュース解説満載！」のようにタグラインを含む
+名前もある)。`?channel=<id>` の初期ロード時ディープリンクは未確認
+だが、エントリの正規リンクとして採用している。
+
+## 音声モード
+
+二重音声 (主音声/副音声) の番組では、1つのステレオ AAC ストリームの
+2チャンネルが主音声 (ch 0) / 副音声 (ch 1) になっている (デュアルモノ)。
+そのまま再生すると両方の音が同時に聞こえるため、画面上部の
+「音声: 主音声 / 副音声 / ステレオ」で切り替える。主音声は ch 0 を両耳へ、
+副音声は ch 1 を両耳へ、ステレオはそのまま再生する。切り替えは再起動なしで
+次の音声チャンクから反映される。選択は `channels.toml` の `audio_mode`
+("stereo" 既定 / "main" / "sub") に保存され、次回起動時にも使われる。
+
+## Webチャンネル (インターネットTV・ライブ配信)
+
+画面上部の「Web:」行から選ぶ。すべての Web チャンネルは実 Google Chrome
+(selenium-chrome バックエンド) で開く。Chrome は別ウィンドウだが、
+`--app` モードで装飾を消し、親ウィンドウの移動・リサイズに合わせて
+タイル領域にぴったり重ねるので、見た目上はタイルに埋め込まれている
+ように見える (詳細は下記)。操作 (再生・音量・ログイン) は Chrome の
+ウィンドウで行い、映像と音声は Chrome のウィンドウから出る。
+CEF (Chromium) のオフスクリーン描画をタイル内に表示するバックエンドと
+Servo バックエンドは、コードは残してあるが既定のビルドではコンパイル
+されない (Cargo の `cef` / `servo` feature で opt-in。
+`channels.toml` の `[[web]]` の `backend` で選べる。`backend` を
+省略した場合の既定は、CEF ありのビルドでは `cef`、CEF なしのビルド
+では `selenium-chrome`)。CEF の場合はマウス/キーボード操作もページに
+渡し (再生ボタンのクリック、スクロール、検索ボックスへの文字入力など)、
+音声は CEF から PCM を受け取りワンセグと同じ cpal 出力から出す。映像と
+音声の同期は Chromium 内で行われる。CEF / Servo を指定したチャンネル
+を CEF / Servo なしのビルドで選ぶと「このビルドでは無効化されています」
+と表示される。
+
+`channels.toml` の `[[web]]` に一覧がある (143エントリ。ライブページ優先: 8サービス + ABEMA 61チャンネル + Rチャンネル 58チャンネル):
+
+| チャンネル | URL | ログイン | DRM (Widevine) | 確認結果 (2026-12-15, Xvfb) |
+| --- | --- | --- | --- | --- |
+| Rチャンネル (58チャンネル) | https://channel.rakuten.co.jp/tv?channel=<id> | 不要 | なし | selenium-chrome バックエンド。チャンネル単位のエントリ (58ch、2026-12-17、バックエンド API)。トップページへのエントリは削除した (2026-12-17)。読み込みが重いためページ load 戦略は eager (DOMContentLoaded) にしている (2026-12-17: normal だと goto が 45 秒タイムアウトし、画面追従と切替が止まった) |
+| TVer ライブ | https://tver.jp/live/ | 不要 | あり | selenium-chrome バックエンド。ライブ一覧ページ表示可 (各局のタブ、リアルタイム、配信予定の番組)。エピソードページで本編の DRM 動画が再生される (blob, 1280x720, currentTime が進む。15 秒のプリロール広告の後に本編)。ライブ番組の再生は DRM テストで確認 (下記「検証」参照) |
+| ABEMA (61チャンネル) | https://abema.tv/now-on-air/<id> | 不要 | あり | selenium-chrome バックエンド。チャンネル単位のエントリ (2026-12-19 は 61ch。`https://abema.tv/timetable` の「チャンネル別」から取得)。編成は頻繁に変わるため、将来の更新が必要になる可能性がある。ABEMA NEWS チャンネルで DRM 再生を確認 (DRM テスト)。トップページのエントリは削除した。チャンネル名は短くしてある (「チャンネル」を除く) |
+| YouTube Live | https://www.youtube.com/channel/UC4R8DWoMoI7CAwX8_LjQHig/livetab | 不要 | なし | selenium-chrome バックエンド。チャンネルのライブタブ (ライブ配信の一覧)。旧 `/feed/live` は空の応答だったため 2026-12-18 に変更。ニュースは「チャンネル更新」でチャンネルごとに展開する (2026-12-18 に 12ch) |
+| NHK ONE（NHK G） | https://www.web.nhk/tv/g1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。ページ表示可 (G 総合、現在放送中)。「ご利用にあたって」の確認はドライバが自動で行い、<video> が現れる (2026-12-18)。ドライバは動画上のポスター (オーバーレイ) を実マウスクリックしてプレイヤーを起動する (2026-12-18)。ドライバの経路でログインなしに再生され、全画面化もできた (2026-12-18 16:32、fullscreen=true)。全画面ボタンは aria-label を持たず見える文字だけが「全画面表示」のため、ドライバの aria-label セレクタは一致しないが、CSS コンテナ充填のフォールバックで全画面化できる。ニュース番組は Widevine ライセンスが必要で、ログインなしではストリームが復号されず再生されない場合がある。再生にはログインが必要 (利用者の作業)。EME は解決する。CEF では再生不可 (下記) |
+| NHK ONE（NHK E） | https://www.web.nhk/tv/e1 | 要 (アカウント登録) | あり | selenium-chrome バックエンド。ページ表示可 (Eテレ、現在放送中)。NHK G と同じく確認はドライバが自動で行い、ポスターをクリックしてプレイヤーを起動する (2026-12-18)。視聴無料の番組はログインなしで再生される (みたてるふぉーぜで確認、2026-12-18)。ドライバの経路でもログインなしに再生され、全画面化もできた (2026-12-18 16:32、fullscreen=true)。全画面ボタンは aria-label を持たないが、CSS コンテナ充填のフォールバックで全画面化できる。ライセンスが必要な番組はログインが必要。EME は解決する |
+| TBS FREE | https://cu.tbs.co.jp/playlist/simul | 不要 | なし | selenium-chrome バックエンド。同時配信 (ライブ) ページ表示可 (TBS FREE ヘッダ、Live/Stream タブ、「LIVE 配信中」バッジ)。新 URL (利用者から教えてもらったもの) で確認 |
+| ニコニコ生放送 | https://live.nicovideo.jp/ | 不要 (コメント等は要) | なし | selenium-chrome バックエンド。ページ表示可 (ヘッダ、検索、放送するボタン、トップナビ)。ライブ一覧ページ |
+| Twitch | https://www.twitch.tv/ | 不要 | なし | selenium-chrome バックエンドで再生可。フロントページ表示可 (ライブバッジ付きの配信)。CEF ではエラー #4000 (H.264 なし)。Servo バックエンドは実装済みだが非採用 (下記) |
+
+- **サイトごとの User-Agent 偽装** (`channels.toml` の `[[web]]` の
+  `user_agent`)。プリセットは `windows-chrome` (このエンジンの UA
+  (実測: `Mozilla/5.0 (X11; Linux x86_64) ... Chrome/158.0.0.0 ...`)
+  のプラットフォーム部分だけを Windows 11 + Chrome に置き換えたもの)、
+  `android-chrome` (同じく Android の Chrome として送るもの。
+  プラットフォーム部分を `(Linux; Android 10; K)` に置き換え `Mobile`
+  を付ける。Chrome 110 以来の削減済み・固定値で、実機の Android
+  バージョンや機種名は入らない。Chrome のバージョンはエンジンの実測値
+  のまま)、`iphone-safari` (iPhone の Safari として送るもの。
+  `Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)
+  AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148
+  Safari/604.1`。エンジンの UA からは導出できないため、Safari 26 の
+  実際の文字列を定数として記録してある。Safari の進版で古くなる可能性
+  がある)。いずれもリクエスト単位の `User-Agent` ヘッダ上書きで、
+  `navigator.userAgent` (JS 側) は変わらない。フル文字列のリテラル指定
+  も可。既定は偽装なしで、どのサイトにもモバイルプリセットは適用して
+  いない。モバイルの UA ではサイトがモバイル版レイアウトを返す。
+  2026-12-15 に繋がらなかった 5 サイトで再確認したが、UA 偽装で直った
+  サイトはなかった (原因は DRM / H.264 不足で、UA ブロックではない)。
+  NHK ONE だけ `windows-chrome` を残してある (「このブラウザでは
+  再生できません」が表示されなくなったため。ただしアカウント登録
+  モーダルと DRM が残り、再生は不可)。偽装が実際に送られていることは
+  httpbin.org/user-agent で確認済み (3 プリセットとも)。
+- **すべての Web チャンネルは実 Chrome (Selenium) で見る** (`channels.toml` の
+  `[[web]]` の `backend = "selenium-chrome"`。全143エントリ。2026-12-15 に
+  CEF から切り替えた。CEF / Servo はフォールバックとして残す)。
+  tvjp が chromedriver を子プロセスで起動し、thirtyfour クレートで
+  実 Chrome を駆動する。Chrome は別ウィンドウで開くが、見た目上は
+  egui タイルに埋め込まれているようにする: `--app=<URL>` モード
+  (タブ・アドレスバーなし) で起動し、X11 の `_MOTIF_WM_HINTS` で
+  ウィンドウ装飾 (タイトルバー・枠) を消し、親ウィンドウの移動・
+  リサイズに合わせて Chrome ウィンドウをタイル領域にぴったり重ねる
+  (タイルの画面上の位置は `ViewportInfo::inner_rect` + タイルの
+  ウィンドウ内位置から計算。Chrome ウィンドウには `WM_TRANSIENT_FOR`
+  で親を指す transient を設定してあり、WM が Chrome を親の上に保つ。
+  500 ms ごとの tick でも再適用し、ウィンドウ発見時・Follow 受信時には
+  即座に適用する (2026-12-15 の修正)。親をドラッグしても Chrome は
+  下に隠れない)。切り替え時の堅牢化 (2026-12-18): セッション再起動
+  (UA 変更) 時に旧ブラウザがまだ終了していないと discovery が旧ウィ
+  ンドウを拾うことがあるため、子プロセスを起動時刻の新しい順に試す。
+  追跡中のウィンドウが死んでいたら忘れて再 discovery する。ナビゲー
+  ション完了後にもタイル rect とスタッキングを再適用する。タイル自体には
+  「Chromeで再生中（タイルに表示）」と表示される (Chrome が出ない
+  場合の予備表示)。
+  tvjp が終了するときは、tvjp が起動した chromedriver と
+  その Chrome だけを確実に終了する (2026-12-18 の修正)。chromedriver
+  は専用のプロセスグループのリーダーとして起動し、終了時にはその
+  グループ全体に SIGTERM (猶予 2 秒後に SIGKILL) を送るので、Chrome
+  本体とその子プロセスも残らない。ユーザーが自分で開いた Chrome は
+  別のプロセスグループ・別のプロセスツリーに属するため、決して終了
+  しない。終了時に chromedriver が応答しなくても、セッション終了は
+  10 秒で打ち切ってからグループ終了に進むため、tvjp が終了処理
+  で止まることはない。チャンネル切り替えでセッションを再起動する際
+  (UA 変更時) も、旧セッションの Chrome 子プロセスを終了してから新
+  セッションを作る。なお SIGKILL では終了処理が走らないため、その
+  場合に残ったプロセスは手動で終了する必要がある。
+  映像と音声は Chrome のウィンドウから出る。音声はシステムの音声出力
+  (PulseAudio 等) 経由で、ワンセグの cpal 経路は使わない。ログインは
+  Chrome のウィンドウの中で行い、Cookie は `~/.cache/tvjp/chrome`
+  に保存される (CEF の `~/.cache/tvjp/cef` とは別。旧プロファイル
+  `~/.cache/tv-viewer/chrome` / `~/.cache/tv-viewer/cef` があり新プロファイルが
+  なければ、旧プロファイルを使う)。
+- **Web チャンネルは自動再生し、動画はウィンドウ内で全画面になる**。
+  チャンネルに切り替えると、Rust 側のプレイヤードライバ (drive_player)
+  がページのプレイヤー自体を操作する。以前は JavaScript で動画要素に
+  直接 play() し、動画だけを CSS で広げていたが、各サービスでうまく
+  動かなかった (プレイヤーのボタンが使えなくなる、TVer の play() が
+  AbortError になる、Rチャンネルがすぐ止まるなど) ため、ボタンを
+  使う方法に変えた (2026-12-18)。手順: (1) オーバーレイを閉じる
+  (Rチャンネルの「ログインせずに今すぐ見る」(次へ)、ABEMA の無料視聴
+  アンケートとオンボーディングモーダル)。(2) 再生はプレイヤーの再生
+  ボタンを WebDriver のクリックで押す (信頼できるユーザー操作なので
+  音声付き再生ができる)。ボタンは動画にマウスをホバーしないと表示
+  されないことがあるため、クリック前に必ず動画上にマウスを移動させる
+  (中心と下端の 2 回。同じ位置への移動では mousemove が発生しない
+  ため)。ボタンが無い場合は動画自体のクリック、それでもダメなら
+  ミュート再生 + ミュート解除 (フォールバック)。(3) ミュート解除も
+  プレイヤーのボタンで (ホバーしてから)。(4) サイドバーがあれば閉じる。
+  (5) 全画面はプレイヤーの全画面化ボタンを押す。ボタンがモニター全体
+  の全画面 (Fullscreen API) を呼ぶ場合はそれを抜けて、代わりに
+  プレイヤーのコンテナを CSS でウィンドウいっぱいに広げる (video +
+  コントロールが一緒に来る)。これは**ウィンドウ内**の全画面で、Chrome
+  ウィンドウ自体は通常のウィンドウのままタイルに追従する。OS レベル
+  の全画面化ではない。コンテナは `<body>` の直接の子に移動する
+  (ページの中だとサイトのヘッダが重ね順で上に来て、動画の上にヘッダが
+  表示されてしまうため。Twitch で確認)。祖先の transform / filter /
+  contain は解除する (Twitch のカルーセル)。ポーラーはページの寿命
+  いっぱい動き、動画の差し替え・スタイルのリセット・コンテナの移動に
+  も追従して広げ直す。最後に Escape を押して、遅れて出るポップアップ
+  (Rチャンネルのキャンペーンモーダル、30 秒ほどで出る。中身は別オリジン
+  の iframe で、トップ文書からは閉じるボタンが押せない) を閉じる。
+  サービスごとのボタン: Rチャンネルは自動再生 (再生ボタンは無い。
+  全画面ボタンは次へ + ミュート解除の後に出る)。TVer は
+  `button[aria-label="再生"]` (ポスター全体がボタン)、サイドバーは
+  「メニューを閉じる」、全画面ボタンは無いので CSS で広げる。ABEMA は
+  自動再生 (アンケート回答でプレイヤーが作り直されるため、動画にデータ
+  が来るまで待ってから操作し、再生開始を最大 60 秒待つ。その間に
+  play() を定期的に再試行する。アンケート無しなら 9 秒ほどで再生が
+  始まる)。ウェルカムモーダルは再生を止めるため、ポーラーが「あとで」
+  を押して閉じる (起動中のみ。起動後はユーザーの操作に任せる)。
+  TBS FREE は `button[aria-label="Play Video"]`、全画面ボタン
+  はホバーしても WebDriver から操作できないため CSS で広げる。Twitch は
+  自動再生、サイドバーは「サイドナビを折りたたむ」、全画面ボタンは
+  Fullscreen API を呼ぶため CSS で広げる。ミュート解除は
+  `button[aria-label*="ミュート"]` (ラベルは状態で変わる。ミュート時
+  は「ミュート解除（m）」。JS で muted=false にしてもプレイヤーが
+  戻すため、ボタンで解除するしかない)。ページが起動直後に動画を
+  止めてしまった場合 (Rチャンネルが数秒で止める) は、ユーザー操作が
+  無ければ起動後 30 秒以内・最大 3 回まで再開を試みる。ライブ配信で
+  再生位置がライブエッジから遅れて固まった場合は、バッファ末端
+  (ライブエッジ) にシークしてから再生する (seekable.end は Infinity
+  になるため使わない。誤って 2^32 にシークすると動画が止まる)。
+  ユーザーが一時停止してもドライバが勝手に再開しない。各サービス
+  1 チャンネルずつで検証 (Rチャンネル、ABEMA NEWS、TBS FREE、Twitch
+  で再生＋全画面を確認。TVer ライブは番組が同時配信される時間帯のみ
+  動画があり、その場合は再生＋全画面を確認。YouTube Live ハブ、
+  ニコニコ生放送一覧、NHK ONE (ログイン壁) は動画が無いため報告のみ)。
+  サイトごとの `user_agent` も Chrome 側に適用される
+  (ChromeOptions の `--user-agent`。CEF のヘッダ上書きと違い、
+  `navigator.userAgent` (JS 側) も変わる)。Web チャンネルから離れると
+  きやアプリ終了時には Chrome をきちんと閉じる (Web チャンネル同士の
+  切替では Chrome を使い回す)。親ウィンドウを最小化すると Chrome
+  ウィンドウも隠れ、復帰すると再表示される (ドライバスレッドが
+  500 ms ごとに親の状態を X11 で確認。別ワークスペースに移った
+  場合も同様に隠れる)。
+  制限: X11 限定 (Wayland ではウィンドウ操作ができないため連動
+  しない)。フォーカスは親と Chrome で別々 (Chrome 側をクリック
+  すると Chrome にフォーカスが移る)。速いドラッグでは Chrome が
+  一瞬遅れて追従する。装飾除去は xfwm4 で確認済み (プロパティの
+  型を `_MOTIF_WM_HINTS` アトムにしないと xfwm4 は無視する。
+  実装は `src/xwin.rs`、std のみで X11 プロトコルを直接話す)。
+- **Servo バックエンドは実装済みだが非採用**。`src/servo.rs` に実装が
+  あり、`channels.toml` の `[[web]]` の `backend = "servo"` で選べる (既定のビルドではコンパイルされない。`--features servo` で有効化)。
+  プリビルドの servoshell (Servo 0.9.0、nightly) を子プロセスで起動し、
+  Twitch をネイティブ HLS (.m3u8) 経由で再生できた (CEF の #4000
+  エラーは出ない。フロントページとチャンネルページで確認)。しかし、
+  別ウィンドウになること、音が出ないこと、速度が遅いことから採用
+  しないことにした (2026-12-15)。Twitch は `selenium-chrome`
+  バックエンド (実 Chrome) に戻した。Servo のコードは参考用に残す
+  (`src/servo.rs`、`scripts/fetch_servoshell.sh`)。チャンネル切替では
+  servoshell を再起動する (URL 変更の IPC が無いため)。Servo チャンネル
+  から離れるときやアプリ終了時には servoshell を終了する。
+- **Servo には MSE / EME が無い**。`typeof MediaSource` と
+  `navigator.requestMediaKeySystemAccess` はどちらも undefined
+  (`--enable-experimental-web-platform-features` 付きでも同じ)。
+  そのため YouTube Live (MSE/DASH) と Widevine DRM サービス
+  (TVer / ABEMA / NHK ONE) は Servo では再生できない。YouTube Live も
+  DRM も selenium-chrome (実 Chrome) で見る。
+  直接の H.264 MP4 ファイル (`<video src="....mp4">`) は再生できる。
+- **servoshell の入手方法**。プリビルドの nightly をダウンロードして
+  展開する (`scripts/fetch_servoshell.sh` が `~/.local/share/servo`
+  に入れる。手動でも可)。tvjp は `TVJP_SERVOSHELL` (旧 `TV_VIEWER_SERVOSHELL` も読む) →
+  `~/.local/bin/servoshell` →
+  `~/.local/share/servo/servo/servoshell` → PATH の順で探す。
+  GStreamer のコーデックが必要
+  (gstreamer1.0-plugins-base/good/bad/ugly、gstreamer1.0-libav)。
+  `user_agent` は servoshell の `-u` に渡すが、リテラル文字列と
+  `iphone-safari` のみ有効。エンジン由来のプリセット
+  (`windows-chrome` / `android-chrome`) は servoshell 自身の UA が
+  分からないため無視される (警告を出す)。
+- **selenium-chrome バックエンドは Google Chrome では x86_64 Linux でのみ動作する**。
+  Google Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、
+  ARM64 の公式ビルドはない。ARM 機等では Google Chrome の代わりに
+  chromium-browser (Chromium) を使うフォールバックがある
+  (Chromium には Widevine CDM がないため DRM は再生できない)。
+  実行環境が x86_64 であれば Google Chrome が使える。
+- **chromedriver はブラウザに合ったものを置くこと**。
+  Google Chrome 用は公式のものを `~/.local/bin` に置く。Ubuntu 26.04
+  の `/usr/bin/chromedriver` は Chromium snap を呼び出すシェルスクリプト
+  で、snap のサンドボックス内からは実 Chrome が見えずセッションを作れない
+  (`no chrome binary at /usr/bin/google-chrome`)。公式の Chrome for
+  Testing から google-chrome と同じメジャーバージョン (159) のものを取って
+  `~/.local/bin/chromedriver` に置く。パッチ番号は完全一致しなくてよい
+  (実績: Chrome 159.0.8154.58 に対し chromedriver 159.0.8154.59 で動作)。
+  tvjp は Google Chrome 用には `TVJP_CHROMEDRIVER` (旧 `TV_VIEWER_CHROMEDRIVER` も読む) →
+  `~/.local/bin/chromedriver` → PATH の順で探し、snap のスタブは PATH
+  上にあっても使わない。Chromium 用には snap のスタブ
+  (`/usr/bin/chromedriver`、snap の chromedriver を呼ぶ) が正しい
+  ドライバなので、こちらを優先して使う。
+  (入手例: `curl -sL -o /tmp/cd.zip
+  https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
+  && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)
+- **ブラウザ本体の探索順は `TVJP_CHROME` (旧 `TV_VIEWER_CHROME` も読む) → `/opt/google/chrome/chrome` → `chromium-browser` (PATH) → `/snap/bin/chromium`**。
+  実 Chrome は google-chrome-stable パッケージのもので、場所は
+  `dpkg -L google-chrome-stable` で確認できる
+  (パッケージの実ファイルはすべて `/opt/google/chrome/` 配下。
+  `/usr/bin/google-chrome` は /etc/alternatives 経由のシンボリックリンク)。
+  Google Chrome が見つからない場合は chromium-browser (Chromium) を
+  フォールバックとして使う。Chromium には Widevine CDM がないため
+  DRM コンテンツ (TVer / ABEMA / NHK ONE) は再生できない
+  (ステータス行にその旨を表示する)。Chromium のプロファイルは
+  `~/snap/chromium/common/tvjp-chrome` (snap からは実 `~/.cache`
+  に書けないため。`~/.cache/tvjp/chrome` を指定するとセッション
+  作成が HTTP 500 で失敗する。2026-12-18 に確認)。
+- **DRM (Widevine) は CEF では使えないが、実 Chrome では再生できる**。
+  CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
+  libcef.so に無い)、cef-rs に CDM 登録 API も無い。プロファイル下に
+  CDM コンポーネントを手で置いても、起動時にコンポーネントアップデータ
+  が削除する。実 Chrome では同じ CDM ファイルで EME が解決することを
+  確認済みなので、問題は CEF 側の登録経路の欠如。TVer / ABEMA /
+  NHK ONE の DRM 保護ストリームは CEF では再生できないため、この3
+  サービスは selenium-chrome バックエンド (実 Chrome) で見る
+  (`requestMediaKeySystemAccess('com.widevine.alpha')` は CEF では
+  NotSupportedError)。
+- **この CEF ビルドには H.264/AAC が無い** (プロプライエタリコーデック
+  なし。`canPlayType` で H.264 は空、MSE H.264 は false。VP9/VP8/AV1 は
+  可)。YouTube は VP9/AV1 で再生できるが、H.264 限定の配信
+  (Twitch など) は再生できない (Twitch はエラー #4000)。
+  H.264 付き CEF を自分でビルドすれば直る見込みだが未実施。
+  Twitch は selenium-chrome バックエンド (実 Chrome) で見る。Servo バックエンドは実装済みだが非採用 (上記)。
+- ログインが必要な機能 (コメント投稿など) は、ブラウザの中でそのまま
+  ログインする。Cookie は CEF では `~/.cache/tvjp/cef`、実 Chrome
+  では `~/.cache/tvjp/chrome` に保存される。
+- ワンセグに切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
+  Web チャンネル (実 Chrome) から離れると、Chrome のウィンドウは閉じる。
+
+## サイト運営者の皆様へのお願い (Chromium / Chrome on Linux 対応について)
+
+tvjp は、Chromium (CEF) と実 Google Chrome (Selenium 経由)
+を使って正規の Web サイトを視聴するためのアプリです。視聴自体は正規
+の配信をそのまま見るもので、ダウンロードや録画、広告の除去などは行い
+ません。
+
+それにもかかわらず、Linux 上の Chromium や Chrome では「このブラウザ
+では再生できません」と表示されたり、再生が始まらなかったりするサイト
+があります。このため tvjp には、サイトごとに User-Agent を変える
+苦肉の策 (`channels.toml` の `user_agent`) を入れていますが、これは
+Chromium (CEF) だけでなく実 Chrome (Selenium 経由) でも行われており、
+DRM やコーデックの問題を解決するものではなく、モバイルの UA ではサイト
+がモバイル版レイアウトを返すなど副作用もあります。何より、視聴者が自分
+の環境を偽らなければ見られない状態は、運営者の皆様にとっても本意では
+ないはずです。
+
+つきましては、Linux 上の Chromium / Chrome からの正規の視聴に対応して
+いただけますよう、お願い申し上げます。対応していただければ、この偽装の
+仕組みは不要になります。
+
+なお、このプロジェクトは、著作権法第20条第2項第3号の規定について、
+次のように理解しています (法的助言ではありません)。
+
+> 著作権法第20条第1項は、「著作者は、その著作物及びその題号の同一性を
+> 保持する権利を有し、その意に反してこれらの変更、切除その他の改変を
+> 受けないものとする」と定めています。
+>
+> 一方、同条第2項は、「前項の規定は、次の各号のいずれかに該当する改変
+> については、適用しない」とし、第3号は次の改変を挙げています。
+>
+> 「特定の電子計算機においては実行し得ないプログラムの著作物を当該
+> 電子計算機において実行し得るようにするため、又はプログラムの著作物
+> を電子計算機においてより効果的に実行し得るようにするために必要な改変」
+>
+> (出典: 著作権法第20条第1項・第2項第3号。条文は e-Gov 法令検索で確認)
+
+すなわち、特定の電子計算機 (ここでは Linux 機) でプログラムを実行
+できるようにするための改変は、同一性保持権の及ばないものとして法律が
+明示している、とこのプロジェクトは理解しています。この理解が正しいか
+どうかは、最終的には権利者・運営者の皆様のご判断に委ねられます。本節の
+記載は法的助言ではなく、このプロジェクトの立場の表明です。
+
+## 構成
+
+- `src/receiver.rs` — `Receiver` トレイト。`Rx1segReceiver` は
+  gr-isdbt-jp の C++ スタンドアロン `rx1seg` を子プロセスで起動し、
+  TS を FIFO 経由で渡す。TMCC ロックは子プロセスの stdout の
+  `RX1SEG LOCKED` / `RX1SEG UNLOCKED` 行で検出する。
+  `FileReceiver` はファイル再生用。
+- `player/` (tv-player 0.1.0、cdylib `libtv_player.so`) — FFmpeg (ffmpeg-next) で TS を分離・復号。映像 H.264 → RGB24、音声 AAC → f32 ステレオ 48kHz。arib クレートで SDT からサービス名を取得し、TS バイトを tee して arib パーサにも流す。C ABI (`tv_player_start` / `tv_player_stop` / `tv_player_stats` / `tv_save_png`、ABI バージョン 1) でメインバイナリとやり取りする。
+- `src/player_lib.rs` — `libloading` (dlopen) で `libtv_player.so` を読み込む。読み込みに失敗した場合はワンセグを無効化し、その旨を表示する。
+- `src/player.rs` — 再生の型 (`StreamInfo` / `VideoFrame` / `AudioChunk` / `PlayerEvent` / `VideoScheduler`) と、`.so` への薄いラッパー (`Player`)。FFmpeg を直接リンクしない。
+- `src/app.rs` — eframe UI: チャンネル一覧、映像、番組情報、ロック状態、再生/停止、音声モード、Web チャンネル。
+- `src/web.rs` — CEF (Chromium Embedded Framework) の Web ブラウザ。
+  オフスクリーン描画で BGRA フレームを受け取り、音声は PCM で cpal へ。
+  入力転送 (マウス/キーボード)、Widevine CDM の読み込み、サイトごとの
+  User-Agent 偽装 (リクエスト単位のヘッダ上書き) もここで行う。
+- `src/chrome.rs` — 実 Google Chrome (Selenium/chromedriver) の
+  バックエンド。chromedriver を子プロセスで起動し、thirtyfour クレートで
+  駆動する。専用スレッドが tokio ランタイムと WebDriver セッションを持ち、
+  GUI とは mpsc チャンネルでやり取りする (ナビゲーションは非同期、JS
+  実行は応答付き)。全 Web チャンネル用。
+- `src/audio.rs` — cpal 音声出力 (失敗時は映像のみで続行)。音声モード
+  (主音声/副音声/ステレオ) のチャンネル振り分けもここで行う。
+- `scripts/rx1seg_live.py` — 旧ライブ用フローグラフ (Python)。現在は既定の
+  受信経路としては使われず、リポジトリに残してあるだけ。現行の受信は
+  `rx1seg` (gr-isdbt-jp) による。
+
+## A/V 同期
+
+音声をマスタークロックとする PTS スケジューリングで映像と音声を合わせる。
+
+- 音声マスタークロック: cpal のコールバックが実際に消費したサンプル数から
+  音声クロックを作る (cpal 0.18.2 に公開のストリーム時刻 API はない)。
+  無音 (アンダーラン) はクロックを進めない。
+- 映像は PTS でスケジューリング: 音声クロックがフレームの PTS に達したら
+  表示する。150ms 以上遅れたフレームは破棄し、早いフレームは待つ。
+- 開始時: クロックの原点は最初の音声 PTS のまま。最初の映像フレーム到着時に
+  キュー内の映像より前の音声を破棄してカウントし、クロックを早送りする。
+  開始・切替時はクロックをリセットする。
+- 音声クロックが止まった場合のフォールバック: 1 秒以上クロックが進まない
+  ことを検出して壁時計ペースに切り替える。音声クロックが再開すれば
+  そちらに戻る。これがないと、音声が出ない環境で映像が完全に止まってしまう。
+- 固定オフセットの微調整: `--audio-delay-ms N` (または `channels.toml` の
+  `audio_delay_ms`) で調整できる。既定は 0。正の値で映像を遅らせる。
+- ファイル再生も PTS スケジューリングで実時間ペースになる。
+
+## 既知の制限
+
+- EPG の番組タイトルはまだ表示されない (サービス名は表示される)。
+  EIT の running event が取れていない。
+- チャンネル切替・起動直後は映像まで 10〜25 秒かかる。
+- ffmpeg のストリーム判定はライブ入力では probesize/analyzeduration を
+  小さくしている (既定の 5MB だとワンセグの速度では約 96 秒かかるため)。
+- プローブがフレームレートも取り逃すと、状態行が `320x180 0.0fps` と
+  表示されることがある (映像自体は 15fps で出る。表示のみの問題)。
+  fps は開いた時点の `avg_frame_rate` を使っているため。直すなら
+  復号フレームのタイムスタンプから実測する。
+- Xvfb など描画が遅い環境では描画速度が律速になることがある
+  (フレームは破棄されず、表示が遅れるだけ)。
+
+## gr-isdbt 統合 (2026-12-15 に C++ スタンドアロンへ切り替え済み)
+
+受信は gr-isdbt-jp (日本のテレビ向け派生版) の C++ スタンドアロン
+`rx1seg` を子プロセスで起動する形になった (Python フローグラフからの
+切り替え)。`rx1seg` は gr-isdbt-jp 1.1 の .deb で `/usr/bin/rx1seg`
+に入る。残る選択肢:
+
+- Rust が rtlsdr-nusb 等でドングルを直接開き、IQ をフローグラフの
+  file source にパイプする (受信制御を Rust 側に寄せる)。
+- 長期的には ISDB-T 復調そのものを Rust で実装する (現状、使える
+  Rust クレートは存在しない)。
+
+## ライセンス
+
+- Rust ソース (`src/*.rs`)、テスト用スクリプト
+  (`scripts/strip_sps_pps.py`)、設定ファイル (`channels.toml`)、
+  この README は Muse (零式、Meta の AI エージェント) が生成し、
+  **CC0 1.0 Universal** の下でパブリックドメインに帰属させたもの。
+  全文は `CC0-1.0.txt` を参照。「零式」は、ユーザーがこの Muse エージェントに
+  付けた名前である。
+- `scripts/rx1seg_live.py` は gr-isdbt の
+  `examples/rx_1seg_demo.grc` をもとにしたもので、
+  **GNU General Public License v3 以降 (GPL-3.0-or-later)**
+  の下で配布する。全文は `GPL-3.0.txt` を参照。
+  実行時の受信には gr-isdbt-jp の `rx1seg` (同じく GPL-3.0-or-later、
+  別プロセスとして起動) を使う。詳細は `NOTICE.md` を参照。
+- 依存クレート (`Cargo.toml` 参照) は各クレート独自のライセンスに従う。
+  `cef` クレートは Apache-2.0/MIT、CEF ランタイム自体は BSD ライセンス。
+  Chrome の Widevine CDM はプロプライエタリで、ローカルの Chrome
+  インストールから読み込むだけ (再配布しない)。
+
+詳細は `NOTICE.md` を参照。配布時の注意点 (GPL が付くのは
+`scripts/rx1seg_live.py` のみで、Rust コードは CC0 のままである
+理由など) もそちらに書いてある。
+
+開発の経緯は `CHANGELOG.md` を参照。
