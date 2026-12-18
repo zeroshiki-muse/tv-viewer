@@ -13,7 +13,7 @@
 #   パッケージ化は不要。
 # - CEFは既定で無効のため、CEFランタイムもWidevineCdmも含めない。
 # - バイナリは RUSTFLAGS="--remap-path-prefix=$HOME=/build" で
-#   ビルドし、埋め込まれるパスから個人パス（/home/muse/...）を
+#   ビルドし、埋め込まれるパスから個人パス（$HOME/...）を
 #   除く。依存クレートのパニック位置文字列が cargo registry の
 #   絶対パスを含むため（通常ビルドで1000件超）。
 # - dpkg-deb --root-owner-group で組み立て、root以外でビルドしても
@@ -60,7 +60,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     fi
     # Remap build paths out of the binaries: RUSTFLAGS covers rustc,
     # CFLAGS/CXXFLAGS cover the C compiler (aws-lc-sys embeds C source
-    # paths via __FILE__; RUSTFLAGS alone leaves ~100 /home/muse hits).
+    # paths via __FILE__; RUSTFLAGS alone leaves ~100 $HOME hits).
     export CFLAGS="-ffile-prefix-map=$HOME=/build -fdebug-prefix-map=$HOME=/build -fmacro-prefix-map=$HOME=/build"
     export CXXFLAGS="$CFLAGS"
     (cd "$REPO" && RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
@@ -312,11 +312,11 @@ dpkg-deb --root-owner-group -b "$STAGE_TVJP" "$OUT/tvjp_${DEB_VERSION}_amd64.deb
 dpkg-deb --root-owner-group -b "$STAGE_DEBUG" "$OUT/tvjp-debug_${DEB_VERSION}_all.deb"
 
 echo "-- verify: no personal paths / hostname in staged text files"
-# NOTE: "/home/muse/" (trailing slash) on purpose: CHANGELOG.md
-# legitimately documents the remap work with the bare string
-# "/home/muse" (no trailing slash), and that history must not be
-# rewritten. A real leaked path always continues past the home dir.
-if grep -rIn "ubuntu-sub\|/home/muse/\|/home/hatch" "$STAGE_TVJP" "$STAGE_DEBUG" --exclude="tvjp" --exclude="libtv_player.so" --exclude="chromedriver" --exclude="tvjp-gui-debug" 2>/dev/null; then
+# NOTE: the check uses the builder's own $HOME and hostname, so no
+# personal path or hostname literal appears in this script. Docs use
+# "$HOME" as a placeholder for the home dir, which the expanded $HOME
+# pattern does not match.
+if grep -rIn -e "$HOME" -e "$(hostname)" "$STAGE_TVJP" "$STAGE_DEBUG" --exclude="tvjp" --exclude="libtv_player.so" --exclude="chromedriver" --exclude="tvjp-gui-debug" 2>/dev/null; then
     echo "error: personal paths found in staged files" >&2
     exit 1
 fi

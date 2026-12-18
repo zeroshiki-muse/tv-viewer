@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn candidates_include_exe_dir_and_system_paths() {
-        let exe = Path::new("/home/muse/.local/bin");
+        let exe = Path::new("/home/user/.local/bin");
         let c = find_candidates(Some(exe));
         assert_eq!(c[0], exe.join(LIB_FILE_NAME));
         assert_eq!(
