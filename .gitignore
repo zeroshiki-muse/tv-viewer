@@ -4,3 +4,4 @@ cef/
 coredump.txt
 __pycache__/
 *.pyc
+deb/
