@@ -1,8 +1,8 @@
 # TVJP — Television Viewer for Japanese Programs
 
-RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイムで表示するアプリ。
+RTL-SDR + gr-isdbt-jp (rx1seg) で受信したワンセグ放送をリアルタイムで表示するアプリ。
 受信部と再生部は分離されており、再生部は MPEG-TS を入力として受け取るだけ
-なので、1seg でも (将来の) フルセグでも同じものが使える。
+なので、ワンセグでも (将来の) フルセグでも同じものが使える。
 さらに、実 Google Chrome (selenium-chrome バックエンド) で、
 インターネットTV・ライブ配信 (Rチャンネル、TVer ライブ、ABEMA、YouTube Live、
 NHK ONE (NHK G / NHK E)、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で
@@ -13,7 +13,7 @@ Servo はフォールバックとしてコードは残してあるが、既定�
 
 ## 動作環境
 
-- Ubuntu 26.04 (検証環境): 1seg 視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tvjp 自体は起動し、Web チャンネルは視聴できる (1seg のみ利用不可。詳細は下記「1seg 再生部 (libtv_player.so)」参照)
+- Ubuntu 26.04 (検証環境): ワンセグ視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tvjp 自体は起動し、Web チャンネルは視聴できる (ワンセグのみ利用不可。詳細は下記「ワンセグ再生部 (libtv_player.so)」参照)
 - Web チャンネルにはブラウザ (Google Chrome または chromium-browser)
   と chromedriver が必要 (selenium-chrome バックエンド。Google Chrome
   の Widevine CDM を使う。TVer / ABEMA / NHK ONE の DRM 保護ストリーム
@@ -51,7 +51,7 @@ Servo はフォールバックとしてコードは残してあるが、既定�
     tvjp/      (このリポジトリ)
     gr-isdbt-jp/    (ビルド済み。build/apps/rx1seg があること)
   ```
-  どれも見つからない場合は 1seg を利用不可とし、tvjp 自体は起動して Web チャンネルを視聴できる。1seg チャンネルを選ぶと「rx1segが見つかりません」と表示し、クラッシュしない。旧 Python フローグラフ用の
+  どれも見つからない場合はワンセグを利用不可とし、tvjp 自体は起動して Web チャンネルを視聴できる。ワンセグチャンネルを選ぶと「rx1segが見つかりません」と表示し、クラッシュしない。旧 Python フローグラフ用の
   `ISDBT_GRISDBT_BUILD` は不要になった。
 - Rust 1.100.1 (`~/.cargo/bin/cargo`)
 
@@ -69,9 +69,9 @@ cargo build --workspace --release
 > --features cef,servo` とする。`make install FEATURES=cef` でもよい
 > (FEATURES に cef を含む場合のみ CEF ランタイムもインストールされる)。
 
-### 1seg 再生部 (libtv_player.so) — FFmpeg がなくても起動する
+### ワンセグ再生部 (libtv_player.so) — FFmpeg がなくても起動する
 
-1seg の TS 分離・H.264/AAC 復号・リサンプル・スケール (FFmpeg) は、別クレート `player/` (tv-player 0.1.0) を cdylib (`libtv_player.so`) としてビルドし、メインバイナリは FFmpeg を直接リンクしない。1seg 視聴開始時に `libloading` (dlopen) で読み込む。読み込みに失敗しても tvjp 自体は起動し、Web チャンネルは視聴できる。1seg は利用不可となり、その旨を地デジ欄とステータス行に表示する。
+ワンセグの TS 分離・H.264/AAC 復号・リサンプル・スケール (FFmpeg) は、別クレート `player/` (tv-player 0.1.0) を cdylib (`libtv_player.so`) としてビルドし、メインバイナリは FFmpeg を直接リンクしない。ワンセグ視聴開始時に `libloading` (dlopen) で読み込む。読み込みに失敗しても tvjp 自体は起動し、Web チャンネルは視聴できる。ワンセグは利用不可となり、その旨を地デジ欄とステータス行に表示する。
 
 - 検索順: `TVJP_PLAYER_LIB` (旧 `TV_VIEWER_PLAYER_LIB` も読む。指定時はフォールバックなし) → 実行ファイルの隣 (`<exe-dir>/libtv_player.so`) → `<exe-dir>/../lib/tvjp/libtv_player.so` → `/usr/lib/tvjp/libtv_player.so` → `/usr/local/lib/tvjp/libtv_player.so` (各段で旧 `lib/tv-viewer/` の場所もフォールバックとして探す)。ABI バージョンを確認し、合わなければ読み込まない (FFmpeg のバージョン違いは読み込み失敗にとどまり、起動には影響しない)。
 - `make install` はバイナリと一緒に `$(PREFIX)/lib/tvjp/libtv_player.so` にインストールする (既定 `~/.local/lib/tvjp/`)。
@@ -167,7 +167,7 @@ dpkg 上 `i965-va-driver` は not-installed と表示される環境でも、
 画面の状態行には実際に使われているデコーダが「VA-API」/「ソフトウェア」
 と表示される (フレームから判定したもの)。
 
-注意: 1seg (320x180) では CPU 使用率の差はほとんどない。フルセグ
+注意: ワンセグ (320x180) では CPU 使用率の差はほとんどない。フルセグ
 (1920x1080) や弱い CPU で効いてくる想定。Xvfb 上の GUI でも VA-API は
 使える (render ノードを直接使うため)。
 
@@ -185,7 +185,7 @@ GI 1/8 を受信側で適用する。
 ドロップダウンは開くと別ウィンドウの Chrome に隠れてしまうため、
 常時表示のラジオボタンにした (2026-12-17)。
 ジャンルは `channels.toml` の各エントリの `genre` フィールドで決まり、
-ジャンルがないエントリ (1seg 全チャンネルなど) は「総合」になる。
+ジャンルがないエントリ (ワンセグ全チャンネルなど) は「総合」になる。
 
 ジャンルの一覧は Rチャンネル TV (https://channel.rakuten.co.jp/tv) の
 ジャンルタブをベースにしている (2026-12-17 確認: ニュース／報道,
@@ -315,7 +315,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
 省略した場合の既定は、CEF ありのビルドでは `cef`、CEF なしのビルド
 では `selenium-chrome`)。CEF の場合はマウス/キーボード操作もページに
 渡し (再生ボタンのクリック、スクロール、検索ボックスへの文字入力など)、
-音声は CEF から PCM を受け取り 1seg と同じ cpal 出力から出す。映像と
+音声は CEF から PCM を受け取りワンセグと同じ cpal 出力から出す。映像と
 音声の同期は Chromium 内で行われる。CEF / Servo を指定したチャンネル
 を CEF / Servo なしのビルドで選ぶと「このビルドでは無効化されています」
 と表示される。
@@ -391,7 +391,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   セッションを作る。なお SIGKILL では終了処理が走らないため、その
   場合に残ったプロセスは手動で終了する必要がある。
   映像と音声は Chrome のウィンドウから出る。音声はシステムの音声出力
-  (PulseAudio 等) 経由で、1seg の cpal 経路は使わない。ログインは
+  (PulseAudio 等) 経由で、ワンセグの cpal 経路は使わない。ログインは
   Chrome のウィンドウの中で行い、Cookie は `~/.cache/tvjp/chrome`
   に保存される (CEF の `~/.cache/tvjp/cef` とは別。旧プロファイル
   `~/.cache/tv-viewer/chrome` / `~/.cache/tv-viewer/cef` があり新プロファイルが
@@ -547,7 +547,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
 - ログインが必要な機能 (コメント投稿など) は、ブラウザの中でそのまま
   ログインする。Cookie は CEF では `~/.cache/tvjp/cef`、実 Chrome
   では `~/.cache/tvjp/chrome` に保存される。
-- 1seg に切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
+- ワンセグに切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
   Web チャンネル (実 Chrome) から離れると、Chrome のウィンドウは閉じる。
 
 ## サイト運営者の皆様へのお願い (Chromium / Chrome on Linux 対応について)
@@ -601,7 +601,7 @@ DRM やコーデックの問題を解決するものではなく、モバイル�
   `RX1SEG LOCKED` / `RX1SEG UNLOCKED` 行で検出する。
   `FileReceiver` はファイル再生用。
 - `player/` (tv-player 0.1.0、cdylib `libtv_player.so`) — FFmpeg (ffmpeg-next) で TS を分離・復号。映像 H.264 → RGB24、音声 AAC → f32 ステレオ 48kHz。arib クレートで SDT からサービス名を取得し、TS バイトを tee して arib パーサにも流す。C ABI (`tv_player_start` / `tv_player_stop` / `tv_player_stats` / `tv_save_png`、ABI バージョン 1) でメインバイナリとやり取りする。
-- `src/player_lib.rs` — `libloading` (dlopen) で `libtv_player.so` を読み込む。読み込みに失敗した場合は 1seg を無効化し、その旨を表示する。
+- `src/player_lib.rs` — `libloading` (dlopen) で `libtv_player.so` を読み込む。読み込みに失敗した場合はワンセグを無効化し、その旨を表示する。
 - `src/player.rs` — 再生の型 (`StreamInfo` / `VideoFrame` / `AudioChunk` / `PlayerEvent` / `VideoScheduler`) と、`.so` への薄いラッパー (`Player`)。FFmpeg を直接リンクしない。
 - `src/app.rs` — eframe UI: チャンネル一覧、映像、番組情報、ロック状態、再生/停止、音声モード、Web チャンネル。
 - `src/web.rs` — CEF (Chromium Embedded Framework) の Web ブラウザ。
@@ -644,7 +644,7 @@ DRM やコーデックの問題を解決するものではなく、モバイル�
   EIT の running event が取れていない。
 - チャンネル切替・起動直後は映像まで 10〜25 秒かかる。
 - ffmpeg のストリーム判定はライブ入力では probesize/analyzeduration を
-  小さくしている (既定の 5MB だと 1seg の速度では約 96 秒かかるため)。
+  小さくしている (既定の 5MB だとワンセグの速度では約 96 秒かかるため)。
 - プローブがフレームレートも取り逃すと、状態行が `320x180 0.0fps` と
   表示されることがある (映像自体は 15fps で出る。表示のみの問題)。
   fps は開いた時点の `avg_frame_rate` を使っているため。直すなら
