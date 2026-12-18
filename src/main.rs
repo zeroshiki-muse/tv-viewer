@@ -82,6 +82,7 @@ fn main() -> Result<()> {
     }
     env_logger::init();
     install_term_handlers();
+    install_winit_teardown_hook();
     let args: Vec<String> = std::env::args().collect();
     let mut play_file: Option<String> = None;
     let mut png_out: Option<String> = None;
@@ -264,28 +265,94 @@ fn main() -> Result<()> {
             false
         }
     };
-    let result = eframe::run_native(
-        "tv-viewer",
-        options,
-        Box::new(move |_cc| {
-            Ok(Box::new(app::ViewerApp::new(
-                config,
-                cfg_path.clone(),
-                file_mode,
-                hwaccel,
-                audio_delay_ms,
-                cef_available,
-                chrome_available,
-                servo_available,
-                web_arg,
-            ))
-                as Box<dyn eframe::App>)
-        }),
-    );
+    // winit 0.30 panics (unwrap on BadWindow) when a RedrawRequested
+    // queued before the close is processed after the window is
+    // destroyed: egui-winit asks for the position/size of a dead
+    // window (TranslateCoordinates / GetGeometry). That happens on
+    // nearly every window close under X11, and the panic would turn
+    // a clean exit into exit code 101 even though Drop already ran
+    // and the Chrome we opened is gone. Catch it: a panic whose
+    // message names one of those X11 requests during teardown is
+    // the known race and exits cleanly; any other panic is
+    // re-thrown so a real bug stays visible.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eframe::run_native(
+            "tv-viewer",
+            options,
+            Box::new(move |_cc| {
+                Ok(Box::new(app::ViewerApp::new(
+                    config,
+                    cfg_path.clone(),
+                    file_mode,
+                    hwaccel,
+                    audio_delay_ms,
+                    cef_available,
+                    chrome_available,
+                    servo_available,
+                    web_arg,
+                ))
+                    as Box<dyn eframe::App>)
+            }),
+        )
+    }));
     if cef_available {
         web::shutdown();
     }
-    result.map_err(|e| anyhow::anyhow!("eframe error: {e}"))
+    match result {
+        Ok(r) => r.map_err(|e| anyhow::anyhow!("eframe error: {e}")),
+        Err(payload) => {
+            if is_winit_teardown_panic(&payload) {
+                // The hook above already logged one line.
+                Ok(())
+            } else {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+}
+
+/// Silence the known winit 0.30 teardown panic in the log: the
+/// default hook would print a scary "panicked at winit ..."
+/// line on every window close even though the exit is clean
+/// (the panic is caught around run_native below). Only a panic
+/// whose message names one of the two X11 requests winit
+/// unwraps on for a destroyed window is filtered; every other
+/// panic still goes through the default hook, so a real bug
+/// stays loud.
+fn install_winit_teardown_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        if msg.contains("TranslateCoordinates") || msg.contains("GetGeometry") {
+            // One line, always visible (no RUST_LOG needed): the
+            // catch around run_native below turns this into a
+            // clean exit.
+            eprintln!(
+                "tv-viewer: winit reported a destroyed window while closing (known winit 0.30 race)"
+            );
+        } else {
+            default_hook(info);
+        }
+    }));
+}
+
+/// Is this panic the known winit 0.30 teardown race (an X11
+/// position/size query on a window that is already destroyed)?
+/// The payload is the panic message; the two request names are
+/// the ones winit unwraps on in `inner_position_physical` /
+/// `inner_size_physical`.
+fn is_winit_teardown_panic(payload: &Box<dyn std::any::Any + Send>) -> bool {
+    let msg = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    msg.contains("TranslateCoordinates") || msg.contains("GetGeometry")
 }
 
 fn print_help() {

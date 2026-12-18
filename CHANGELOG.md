@@ -1,5 +1,14 @@
 # CHANGELOG — tv-viewer 開発の経緯
 
+## 既知の問題の修正 (2026-12-18)
+
+- (a) --file モードでファイル再生が EOF した後、SIGTERM/SIGINT で終了しない問題を修正: 再生中でなくても 500 ms ごとに再描画を予約するハートビートを入れ、`logic()` が終了フラグを見続けられるようにした (src/app.rs)。検証: 録画 ch27 TS の --file 再生で EOF 後に SIGTERM を送ると 2 秒で終了 (修正前は 20 秒経っても生き残り、SIGKILL が必要だった)。
+- (b) SIGTERM 終了時の chromedriver/Chrome 孤児化: (a) と同じ原因だった。再生停止後 (EOF 後や停止後) は再描画が止まり `logic()` が走らないため、シグナルハンドラが立てた終了フラグが処理されず、Drop による chromedriver 終了に到達しなかった。ハートビートで (a) と同時に修正された。検証: TVer 日テレ系の Web 再生中に SIGTERM を送ると 2 秒で終了し、chromedriver とそのプロセスグループは残存なし。Web 再生中のウィンドウクローズでも終了コード 0、残存なし。
+- (c) クリーンな終了時も「chrome: process group … still alive after SIGKILL」の警告が出る問題を修正: 終了パスの `kill_chrome_tree` → `child.kill()` → `child.wait()` の順で、wait による回収前にゾンビ状態の chromedriver を `kill(-pgid, 0)` で「生きている」と判定していたのが原因。`group_alive` を /proc 走査でゾンビを無視する実装に書き換えた (src/chrome.rs)。検証: Web 再生中の SIGTERM 終了とウィンドウクローズ終了で警告が出なくなった (ログは「process group … exited on SIGTERM」)。単体テスト `group_alive_ignores_zombies` を追加。
+- (d) ウィンドウを閉じるときに winit が破棄済みの親ウィンドウを参照して panic する問題を修正: `eframe::run_native` を `catch_unwind` で囲み、メッセージに TranslateCoordinates / GetGeometry を含む panic (既知の winit 0.30 の teardown レース) はクリーン終了 (終了コード 0) にし、それ以外は再送出する (src/main.rs)。panic フックも入れ、既知の panic はログに短い 1 行だけ出す (既定のフックの panic ダンプは出ない)。検証: ウィンドウクローズ 13 回すべて終了コード 0 (修正前は 10 回中 10 回が終了コード 101)。
+- (e) マウスカーソル消失: 調査したがアプリ側の原因は見つからなかった。ソースにカーソルを隠すコードはない (`set_cursor_icon` / `CursorIcon::None` の使用なし)。Chrome の全画面動画では数秒の無操作後にカーソルを自動で隠す動作があるため、それか Xfce 側の挙動の可能性が高い。Xvfb 下では再現せず、実機デスクトップでの再現確認が必要。修正なし。
+
+
 ## CEF / Servo のコンパイルアウト + chromium-browser フォールバック (2026-12-18)
 
 - 目的: deb パッケージ化の障害になる CEF (ランタイム 1.6 GB) と Servo を既定のビルドから外し、Google Chrome がない環境では chromium-browser を使えるようにする。コードは削除せず、Cargo feature で opt-in にした。

@@ -1936,11 +1936,47 @@ fn kill_descendants(root: u32) {
     }
 }
 
-/// Is any member of process group `pgid` still alive?
+/// Is any non-zombie member of process group `pgid` still alive?
+///
+/// A plain kill(-pgid, 0) only tests existence, and a zombie still
+/// counts as existing until its parent reaps it. chromedriver is
+/// a child of tv-viewer and stays a zombie from its death until
+/// the driver thread wait()s on it, which happens after
+/// kill_chrome_tree returns, so the kill test reported the group
+/// alive on every clean exit ("still alive after SIGKILL" warning)
+/// even though nothing was actually running. Scanning /proc and
+/// ignoring zombies reports the group gone as soon as its members
+/// are dead.
 fn group_alive(pgid: u32) -> bool {
-    // kill(-pgid, 0) only tests existence; ESRCH means the
-    // group is empty. (A negative pid addresses the group.)
-    unsafe { libc::kill(-(pgid as libc::pid_t), 0) == 0 }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        // /proc unavailable: fall back to the kill test.
+        return unsafe { libc::kill(-(pgid as libc::pid_t), 0) == 0 };
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry
+            .file_name()
+            .to_str()
+            .unwrap_or("")
+            .parse::<u32>()
+        else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = text.rsplit_once(")") else {
+            continue;
+        };
+        // Fields after comm: state(3) ppid(4) pgrp(5) ...
+        let mut fields = rest.split_whitespace();
+        let state = fields.next();
+        let _ppid = fields.next();
+        let pgrp = fields.next().and_then(|s| s.parse::<u32>().ok());
+        if state != Some("Z") && pgrp == Some(pgid) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Wait until process group `pgid` is empty (up to `timeout`).
@@ -3512,6 +3548,39 @@ mod tests {
             );
         }
         let _ = child.wait();
+    }
+
+    /// A group whose only member is a zombie (dead, not yet
+    /// reaped by its parent) must read as gone: the old kill
+    /// test reported it alive, which warned "still alive after
+    /// SIGKILL" on every clean exit (chromedriver stays a zombie
+    /// until the driver thread wait()s on it).
+    #[test]
+    fn group_alive_ignores_zombies() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = std::process::Command::new("true")
+            .process_group(0)
+            .spawn()
+            .expect("spawn true for zombie test");
+        let pid = child.id();
+        // Wait until the child is a zombie (exited, not reaped).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut zombie = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if let Some((_, rest)) = text.rsplit_once(")") {
+                    if rest.split_whitespace().next() == Some("Z") {
+                        zombie = true;
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(zombie, "child should be a zombie before wait()");
+        assert!(!group_alive(pid), "zombie-only group must read as gone");
+        let _ = child.wait();
+        assert!(!group_alive(pid));
     }
 
     /// Descendant enumeration must see the transitive children

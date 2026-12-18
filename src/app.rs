@@ -1577,9 +1577,21 @@ impl eframe::App for ViewerApp {
             });
         }
 
-        if self.playing {
-            ui.ctx().request_repaint_after(self.next_repaint);
-        }
+        // Always schedule the next repaint: while playing, at the
+        // video cadence; when idle, a 500 ms heartbeat. Without
+        // the heartbeat the event loop sleeps forever once
+        // playback stops (e.g. --file at EOF, or after stop),
+        // logic() never runs again, and a pending shutdown
+        // request (SIGTERM/SIGINT/SIGHUP) is never noticed, so the
+        // process then only dies on SIGKILL, and the Chrome it
+        // opened is orphaned. The heartbeat costs one cheap ui
+        // pass per 500 ms while idle.
+        let delay = if self.playing {
+            self.next_repaint
+        } else {
+            Duration::from_millis(500)
+        };
+        ui.ctx().request_repaint_after(delay);
     }
 }
 
