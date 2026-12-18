@@ -1,5 +1,43 @@
 # CHANGELOG — tv-viewer 開発の経緯
 
+## Web チャンネル切り替え時の Chrome ウィンドウ隠れ修正 (2026-12-18)
+
+- 症状 (前回見つかった未修正の問題): Web チャンネルを切り替えると、
+  再利用される Chrome ウィンドウが tv-viewer の下に隠れることがある
+  (Xvfb で 1 回確認。KBC NEWS → NHK ONE で Chrome が見えなくなり、
+  1seg 映像が表示され続けた。Chrome 自体は NHK ONE ページを開いて
+  おり、IsViewable・フォーカスあり・WM_TRANSIENT_FOR は正しい親を
+  指しているのに、apply_follow の raise が効いていない)。
+- 再現の試み (今回): GUI クリックで KBC NEWS ↔ NHK ONE を 6 回
+  (うち連続切り替え 1 回)、ABEMA SPECIAL 2 → NHK ONE、さらに旧
+  Chrome プロセスを SIGSTOP で止めてセッション再起動を遅らせた場合
+  も試したが、いずれも再現しなかった (旧 Chrome は quit 時に
+  chromedriver が終了させており、discovery は毎回正しい新ウィンドウ
+  を見つけた)。再現しなかったため、以下の修正は原因として考えられ
+  る故障モードを潰す堅牢化であり、再現による直接の検証ではない。
+- 原因として考えられる故障モードと修正 (src/chrome.rs、src/xwin.rs):
+  (a) セッション再起動 (UA 変更) 時、旧ブラウザプロセスがまだ終了
+  していない間に discovery が走ると、chromedriver の子プロセスの
+  先頭 (旧ブラウザ) のウィンドウを拾ってしまい、新ウィンドウは二度
+  と discovery されない (chrome_win が設定済みだと discovery は
+  no-op)。修正: find_chrome_window は子プロセスを起動時刻の新しい
+  順に試す (process_start_time、/proc/<pid>/stat field 22)。
+  (b) 一度でも古い (死んだ) ウィンドウを追跡すると、apply_follow
+  の X 要求は黙って失敗し続け、raise が二度と効かず、新ウィンドウ
+  は親の下に残り続ける。修正: apply_follow は先頭で map_state
+  (GetWindowAttributes) により追跡中ウィンドウの生死を確認し、死ん
+  でいれば forget して次の tick で再 discovery する。
+  (c) ナビゲーション前の raise がページ読み込み後に無効になる可能
+  性への対処: Navigate ハンドラで goto 完了後に discover +
+  apply_follow をもう一度行う。
+- 検証: cargo build OK、cargo test 37 passed / 0 failed (新規
+  process_start_time_self を含む)、録画 ch27 TS ヘッドレス復号 424
+  フレーム、DRM 軽量化テスト PASS、GUI で KBC NEWS ↔ NHK ONE /
+  ABEMA SPECIAL 2 → NHK ONE の切り替えを複数回行い Chrome が毎回
+  タイル上に表示されることを確認。make install 済み。インストール済
+  み channels.toml は repo 版 (YouTube ニュース 12ch) に更新済み
+  (バックアップ channels.toml.bak-20261218-2)。
+
 ## NHK 自動再生の修正 (ポスタークリック)、YouTube Live ニュース抽出の修正 (2026-12-18)
 
 - NHK ONE (NHK G / NHK E) の自動再生: 動画はポスター (オーバーレイ)

@@ -805,11 +805,33 @@ pub fn child_pids(pid: u32) -> Vec<u32> {
     out
 }
 
+/// Start time of a process (field 22 of /proc/<pid>/stat, clock
+/// ticks since boot), if readable. Used to order chromedriver's
+/// children newest-first: after a session restart the old browser
+/// process may still be exiting while the new one already has a
+/// window, and the old window must not be picked up.
+fn process_start_time(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // comm (field 2) is in parentheses and may contain spaces and
+    // parentheses, so split after the LAST ')'.
+    let rest = text.rsplit_once(')')?.1;
+    // Fields after comm start at field 3; starttime is field 22,
+    // i.e. the 20th field after comm (0-based index 19).
+    rest.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
 /// Top-level X window of a child process of `chromedriver_pid`
-/// (the Chrome browser process owns the window). Returns the first
-/// match.
+/// (the Chrome browser process owns the window). Children are
+/// tried newest-first: after a session restart (UA change) the
+/// old browser process may still be exiting while the new one
+/// already owns a window, and the stale old window must not win.
+/// Returns the first match.
 pub fn find_chrome_window(x11: &mut X11, chromedriver_pid: u32) -> Option<u32> {
-    for child in child_pids(chromedriver_pid) {
+    let mut children = child_pids(chromedriver_pid);
+    // Newest first; unknown start times sort last, keeping the
+    // original order among them (stable sort).
+    children.sort_by_key(|p| std::cmp::Reverse(process_start_time(*p).unwrap_or(0)));
+    for child in children {
         if let Ok(Some(w)) = x11.find_window_by_pid(child) {
             return Some(w);
         }
@@ -828,6 +850,14 @@ mod tests {
         assert_eq!(parse_display("unix:1").unwrap(), ("unix".into(), 1, 0));
         assert_eq!(parse_display("myhost:2.1").unwrap(), ("myhost".into(), 2, 1));
         assert!(parse_display("nodisplay").is_err());
+    }
+
+    #[test]
+    fn process_start_time_self() {
+        // The current process must have a start time, and it must
+        // be positive (ticks since boot).
+        let t = process_start_time(std::process::id());
+        assert!(t.is_some_and(|v| v > 0));
     }
 
     #[test]

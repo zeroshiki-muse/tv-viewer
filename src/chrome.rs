@@ -1792,14 +1792,30 @@ impl WinState {
     }
 
     /// Apply the latest tile rect to the Chrome window (map it first
-    /// if it was hidden). No-op until the window is found.
-    fn apply_follow(&mut self) {
+    /// if it was hidden). No-op until the window is found. When the
+    /// tracked window is gone (e.g. a stale window found during a
+    /// session restart, whose browser process exited after discovery),
+    /// forget it so the next tick re-discovers the live window
+    /// instead of failing the raise silently forever.
+    fn apply_follow(&mut self, state: &Arc<Mutex<ChromeState>>) {
         let (Some(w), Some((x, y, ww, hh, parent))) = (self.chrome_win, self.last_follow) else {
             return;
         };
         let Some(x11) = self.x11.as_mut() else {
             return;
         };
+        // The tracked window may have died (e.g. a stale window
+        // found during a session restart, whose browser process
+        // exited after discovery). X requests on a dead window
+        // fail silently, so the raise would never land and the new
+        // Chrome window would stay below the parent forever.
+        // Detect it here and forget the window so the next tick
+        // re-discovers the live one.
+        if x11.map_state(w).is_err() {
+            log::warn!("chrome: tracked window {w} is gone, forgetting it to re-discover");
+            self.forget_window(state);
+            return;
+        }
         // Keep the Chrome window above its parent at the window
         // manager level: WM_TRANSIENT_FOR makes xfwm4 keep the
         // transient above the parent (and raise it with the parent),
@@ -1906,7 +1922,7 @@ impl WinState {
         );
         if self.chrome_win.is_none() {
             if self.discover(state) {
-                self.apply_follow();
+                self.apply_follow(state);
             }
             return;
         }
@@ -1946,11 +1962,11 @@ impl WinState {
             }
         } else if visible && !self.chrome_mapped {
             log::info!("chrome: parent visible again, showing window {w}");
-            self.apply_follow();
+            self.apply_follow(state);
         } else if visible {
             // Keep-alive: re-apply the rect (raises Chrome just
             // above the parent again).
-            self.apply_follow();
+            self.apply_follow(state);
         }
     }
 }
@@ -2088,7 +2104,7 @@ async fn run_driver(
                 // (The fast-poll after goto catches it if it does not
                 // exist yet.)
                 win.discover(&state);
-                win.apply_follow();
+                win.apply_follow(&state);
                 match tokio::time::timeout(Duration::from_secs(45), d.goto(&url)).await {
                     Ok(Ok(())) => {
                         clear_error(&state);
@@ -2102,6 +2118,13 @@ async fn run_driver(
                         set_error(&state, format!("navigation to {url} timed out (45 s)"));
                     }
                 }
+                // Re-assert the tile rect and stacking after the
+                // navigation: the raise before goto can be undone
+                // by the page load (the window may be remapped or
+                // restacked while the new page renders), so apply
+                // it again now that the page is in.
+                win.discover(&state);
+                win.apply_follow(&state);
                 // Channels with no per-channel URL (Rチャンネル TV):
                 // click the channel tile once the page has rendered.
                 // The page is a React app, so the element may not
@@ -2209,7 +2232,7 @@ async fn run_driver(
                 // first ConfigureWindow should land as soon as the
                 // window is found, not up to a tick later.
                 win.discover(&state);
-                win.apply_follow();
+                win.apply_follow(&state);
             }
             ChromeCmd::Quit => {
                 break;
@@ -2225,7 +2248,7 @@ async fn run_driver(
         // mapped. Once found, discover() is a no-op and this costs
         // nothing.
         if session.is_some() && win.discover(&state) {
-            win.apply_follow();
+            win.apply_follow(&state);
         }
         // Periodic tick on a fixed schedule (discover the Chrome
         // window once the session is up; hide/show with the parent;
