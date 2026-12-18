@@ -58,6 +58,11 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
         echo "error: FEATURES includes cef; the .deb is CEF-free" >&2
         exit 1
     fi
+    # Remap build paths out of the binaries: RUSTFLAGS covers rustc,
+    # CFLAGS/CXXFLAGS cover the C compiler (aws-lc-sys embeds C source
+    # paths via __FILE__; RUSTFLAGS alone leaves ~100 /home/muse hits).
+    export CFLAGS="-ffile-prefix-map=$HOME=/build -fdebug-prefix-map=$HOME=/build -fmacro-prefix-map=$HOME=/build"
+    export CXXFLAGS="$CFLAGS"
     (cd "$REPO" && RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
         cargo build --workspace --release)
 fi
@@ -68,13 +73,19 @@ LIB="$REPO/target/release/libtv_player.so"
 [ -f "$LIB" ] || { echo "error: $LIB not found (cargo build --workspace is required)" >&2; exit 1; }
 
 echo "-- check: no personal paths in the binaries"
-if strings "$BIN" | grep -q "/home/"; then
-    echo "error: $BIN still contains /home/... strings" >&2
+# NOTE: count-based, not `grep -q`: with `set -o pipefail`, `grep -q`
+# exits on the first match, `strings` then dies with SIGPIPE (141),
+# and the pipeline status is 141 (nonzero), so the `if` silently
+# passes even when matches exist. `grep -c` consumes all input.
+bin_home_count="$(strings "$BIN" | grep -c "/home/" || true)"
+if [ "$bin_home_count" -gt 0 ]; then
+    echo "error: $BIN still contains /home/... strings ($bin_home_count)" >&2
     strings "$BIN" | grep "/home/" | sort -u | head -5 >&2
     exit 1
 fi
-if strings "$LIB" | grep -q "/home/"; then
-    echo "error: $LIB still contains /home/... strings" >&2
+lib_home_count="$(strings "$LIB" | grep -c "/home/" || true)"
+if [ "$lib_home_count" -gt 0 ]; then
+    echo "error: $LIB still contains /home/... strings ($lib_home_count)" >&2
     strings "$LIB" | grep "/home/" | sort -u | head -5 >&2
     exit 1
 fi
@@ -221,6 +232,11 @@ License: CC0-1.0
 EOF
 
 # ---------------- build ----------------
+echo "-- normalize permissions (umask may leave dirs 775 / files 664)"
+find "$STAGE_TVJP" "$STAGE_DEBUG" -type d -exec chmod 755 {} +
+find "$STAGE_TVJP" "$STAGE_DEBUG" -type f -perm /111 -exec chmod 755 {} +
+find "$STAGE_TVJP" "$STAGE_DEBUG" -type f ! -perm /111 -exec chmod 644 {} +
+
 echo "-- dpkg-deb -b"
 dpkg-deb --root-owner-group -b "$STAGE_TVJP" "$OUT/tvjp_${DEB_VERSION}_amd64.deb"
 dpkg-deb --root-owner-group -b "$STAGE_DEBUG" "$OUT/tvjp-debug_${DEB_VERSION}_all.deb"
