@@ -120,6 +120,11 @@ fn find_rx1seg() -> Result<PathBuf> {
 /// Is `rx1seg` available on this system? Cached: the lookup only
 /// scans PATH and the filesystem, so it is cheap, but there is no
 /// need to repeat it every frame.
+/// Resolved `rx1seg` path, if any (for --diagnostics).
+pub fn rx1seg_path() -> Option<PathBuf> {
+    find_rx1seg().ok()
+}
+
 pub fn rx1seg_available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| find_rx1seg().is_ok())

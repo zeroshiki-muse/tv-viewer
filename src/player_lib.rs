@@ -309,6 +309,7 @@ fn load_inner() -> Result<Arc<PlayerLib>, String> {
         match try_load(&cand) {
             Ok(lib) => {
                 log::info!("player library: {}", cand.display());
+                let _ = LOADED_PATH.set(Some(cand.clone()));
                 return Ok(Arc::new(lib));
             }
             Err(e) => tried.push(e),
@@ -322,6 +323,14 @@ fn load_inner() -> Result<Arc<PlayerLib>, String> {
 }
 
 static PLAYER_LIB: OnceLock<Arc<Result<Arc<PlayerLib>, String>>> = OnceLock::new();
+
+/// Path of the library actually loaded (if any), for --diagnostics.
+static LOADED_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Path of the player library actually loaded, if any.
+pub fn loaded_path() -> Option<PathBuf> {
+    LOADED_PATH.get().cloned().flatten()
+}
 
 /// The process-wide loaded library (loaded once, on first use).
 /// `Err` carries the reason 1seg is unavailable.

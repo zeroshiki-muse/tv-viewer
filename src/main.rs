@@ -23,6 +23,7 @@ mod app;
 mod audio;
 mod chrome;
 mod config;
+mod diagnostics;
 mod refresh;
 mod player;
 mod player_lib;
@@ -95,6 +96,7 @@ fn main() -> Result<()> {
     let mut sync_log: Option<String> = None;
     let mut audio_delay_arg: Option<i64> = None;
     let mut web_arg: Option<String> = None;
+    let mut diagnostics = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -177,6 +179,9 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            "--diagnostics" => {
+                diagnostics = true;
+            }
             "--help" | "-h" => {
                 print_help();
                 return Ok(());
@@ -190,6 +195,9 @@ fn main() -> Result<()> {
         i += 1;
     }
 
+    if diagnostics {
+        return diagnostics::run_diagnostics(channels_arg.as_deref());
+    }
     if let Some(path) = play_file {
         return play_file_test(&path, png_out.as_deref(), hwaccel_arg.unwrap_or_default());
     }
@@ -375,7 +383,11 @@ fn print_help() {
          \x20 --png-out <path>   PNG output for --play-file (default: /tmp/tvjp-frame.png)\n\
          \x20 --hwaccel none|vaapi  hardware decoding (default none; overrides channels.toml)\n\
          \x20 --audio-delay-ms <n>  A/V sync trim in ms (default 0; overrides channels.toml)\n\
-         \x20   positive delays video (use when lips move before the sound)"
+         \x20   positive delays video (use when lips move before the sound)\n\
+         \n\
+         \x20 tvjp --diagnostics   print a JSON report of the resolved environment and exit\n\
+         \x20   (browser, chromedriver, player library, profile, channels; see SPEC.md)\n\
+         \x20   Set TVJP_DEBUG_STATE=1 for a live state file (~/.cache/tvjp/debug-state.json)"
     );
 }
 

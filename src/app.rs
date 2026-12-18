@@ -69,6 +69,14 @@ pub struct ViewerApp {
     stat_shown: u64,
     stat_dropped: u64,
     stat_last_clock: Option<f64>,
+    /// Debug-state file (TVJP_DEBUG_STATE): path + write throttle, so
+    /// the gui-debug.sh harness can read the app state without a
+    /// screenshot. None when the env var is unset (normal runs write
+    /// nothing extra).
+    debug_state_path: Option<std::path::PathBuf>,
+    debug_state_last_write: Option<Instant>,
+    debug_state_last_shown: u64,
+    debug_state_last_when: Option<Instant>,
     current: Option<Channel>,
     texture: Option<egui::TextureHandle>,
     video_size: (u32, u32),
@@ -207,6 +215,10 @@ impl ViewerApp {
             stat_shown: 0,
             stat_dropped: 0,
             stat_last_clock: None,
+            debug_state_path: crate::diagnostics::debug_state_path(),
+            debug_state_last_write: None,
+            debug_state_last_shown: 0,
+            debug_state_last_when: None,
             current: None,
             texture: None,
             video_size: (0, 0),
@@ -1153,6 +1165,102 @@ impl ViewerApp {
             .map(|d| d.clamp(Duration::from_millis(1), Duration::from_millis(16)))
             .unwrap_or(Duration::from_millis(16));
     }
+    /// Write the live debug-state file (TVJP_DEBUG_STATE), throttled
+    /// to ~2s. Atomic (temp file + rename) so the harness never reads
+    /// a partial file. Never panics and never disturbs a normal run:
+    /// any failure is a debug log line and the next tick retries.
+    fn maybe_write_debug_state(&mut self) {
+        let Some(path) = self.debug_state_path.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(last) = self.debug_state_last_write {
+            if now.duration_since(last).as_secs_f64() < 2.0 {
+                return;
+            }
+        }
+        let shown = self.scheduler.shown;
+        let fps = match (self.debug_state_last_when, self.debug_state_last_shown) {
+            (Some(when), last_shown) => {
+                let dt = now.duration_since(when).as_secs_f64();
+                if dt > 0.0 {
+                    shown.saturating_sub(last_shown) as f64 / dt
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
+        self.debug_state_last_write = Some(now);
+        self.debug_state_last_when = Some(now);
+        self.debug_state_last_shown = shown;
+        let chrome_state = self.chrome.as_ref().map(|c| c.state());
+        let state = serde_json::json!({
+            "ts": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            "pid": std::process::id(),
+            "uptime_secs": crate::APP_START.elapsed().as_secs(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "git_commit": option_env!("TVJP_GIT_HASH").unwrap_or("unknown"),
+            "playing": self.playing,
+            "status": self.status,
+            "genre_filter": self.genre_filter,
+            "audio_mode": self.audio_mode.as_str(),
+            "hwaccel": format!("{:?}", self.hwaccel),
+            "channel_1seg": self.current.as_ref().map(|c| serde_json::json!({"id": c.id, "name": c.name})),
+            "channel_web": self.current_web.as_ref().map(|w| serde_json::json!({"id": w.id, "name": w.name})),
+            "locked": self.receiver.as_ref().map(|r| r.is_locked()).unwrap_or(false),
+            "video": {
+                "width": self.video_size.0,
+                "height": self.video_size.1,
+                "stream_fps": self.stream_info.as_ref().map(|s| s.fps),
+                "decoder": self.stream_info.as_ref().map(|s| s.decoder.clone()),
+            },
+            "service": {
+                "id": self.service_info.service_id,
+                "name": self.service_info.service_name,
+                "event_title": self.service_info.event_title,
+            },
+            "frames": {"shown": self.scheduler.shown, "dropped": self.scheduler.dropped},
+            "fps": fps,
+            "audio": {"rate": self.audio_rate, "channels": self.audio_channels},
+            "chrome": chrome_state.as_ref().map(|st| serde_json::json!({
+                "active": true,
+                "running": st.running,
+                "current_url": st.current_url,
+                "last_error": st.last_error,
+                "window": st.chrome_window,
+            })),
+            "backends": {
+                "cef": self.cef_available,
+                "chrome": self.chrome_available,
+                "servo": self.servo_available,
+                "player_lib": crate::player_lib::player_lib().is_ok(),
+                "rx1seg": crate::receiver::rx1seg_available(),
+            },
+            "config_path": self.config_path.to_string_lossy().into_owned(),
+        });
+        let text = match serde_json::to_string(&state) {
+            Ok(t) => t,
+            Err(e) => {
+                log::debug!("debug-state: cannot serialize: {e}");
+                return;
+            }
+        };
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                log::debug!("debug-state: cannot create {}: {e}", parent.display());
+                return;
+            }
+        }
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, &path)) {
+            log::debug!("debug-state: cannot write {}: {e}", path.display());
+        }
+    }
+
 }
 
 /// Close the Chrome and Servo backends when the app exits, so no
@@ -1350,6 +1458,7 @@ impl eframe::App for ViewerApp {
             self.stat_dropped = self.scheduler.dropped;
             self.stat_last_clock = clock;
         }
+        self.maybe_write_debug_state();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
