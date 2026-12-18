@@ -1178,16 +1178,36 @@ fn refresh_youtube_news(backend: &mut ChromeBackend) -> Result<(String, Vec<Stri
 /// Replace the auto-updated section `name` in `text` with `entries`.
 /// Sections are delimited by `# BEGIN <name>` / `# END <name>` marker
 /// comments. Errors when the markers are missing.
+/// Find a section marker (`# BEGIN NAME` / `# END NAME`) at the
+/// start of a line. Plain `find` is not enough: the marker text also
+/// appears inside prose comments (e.g. "(see # BEGIN RCHANNEL-TV
+/// below)"), and matching there once ate the header comments and the
+/// real BEGIN line itself (2026-12-19: the channel refresh deleted
+/// the header above `# BEGIN RCHANNEL-TV` and the marker with it).
+fn find_marker_line(text: &str, marker: &str, from: usize) -> Option<usize> {
+    let mut start = from;
+    loop {
+        let i = text[start..].find(marker)? + start;
+        let at_line_start = i == 0 || text.as_bytes()[i - 1] == b'\n';
+        let after = text[i + marker.len()..].chars().next();
+        if at_line_start && matches!(after, None | Some(' ') | Some('\n')) {
+            return Some(i);
+        }
+        start = i + marker.len();
+    }
+}
+
 fn replace_section(text: &str, name: &str, entries: &str) -> Result<String> {
     let begin = format!("# BEGIN {name}");
     let end = format!("# END {name}");
-    let Some(b) = text.find(&begin) else {
+    let Some(b) = find_marker_line(text, &begin, 0) else {
         anyhow::bail!("marker {begin} not found in channels.toml");
     };
-    let Some(e) = text[b..].find(&end) else {
+    let Some(e) = find_marker_line(text, &end, b) else {
         anyhow::bail!("marker {end} not found in channels.toml");
     };
-    let e = b + e;
+    // find_marker_line already returns an absolute index (unlike the
+    // old `text[b..].find`, which needed `b + e`).
     // Keep the BEGIN line and the END line; replace what's between.
     let begin_line_end = text[b..]
         .find('\n')
@@ -1545,6 +1565,20 @@ mod tests {
         let out = replace_section(text, "ABEMA", "new\n").unwrap();
         assert_eq!(out, "a\n# BEGIN ABEMA\n\nnew\n# END ABEMA\nb\n");
         assert!(replace_section(text, "MISSING", "x").is_err());
+    }
+
+    #[test]
+    fn replace_section_ignores_marker_in_prose() {
+        // The marker text also occurs inside a prose comment before
+        // the real marker; the replacement must keep the comment
+        // and the real marker (regression test for the 2026-12-19
+        // header loss).
+        let text = "see # BEGIN ABEMA below)\n# BEGIN ABEMA\nold\n# END ABEMA\nb\n";
+        let out = replace_section(text, "ABEMA", "new\n").unwrap();
+        assert_eq!(
+            out,
+            "see # BEGIN ABEMA below)\n# BEGIN ABEMA\n\nnew\n# END ABEMA\nb\n"
+        );
     }
 
 
