@@ -4,7 +4,8 @@
 # Dedicated to the public domain under CC0 1.0 Universal.
 #
 # Install tv-viewer: binary, 1seg player library (libtv_player.so),
-# CEF runtime, .desktop launcher, icon, channels.toml.
+# .desktop launcher, icon, channels.toml (plus the CEF runtime when
+# FEATURES includes cef).
 #
 # The 1seg demux/decode code lives in the tv-player crate (player/,
 # cdylib). The binary loads libtv_player.so with dlopen only when 1seg
@@ -24,6 +25,8 @@
 # it). This reuses scripts/bundle_cef.sh, which copies the runtime from
 # $CEF_PATH (or ~/.local/share/cef) into target/release/ first; if the
 # CEF runtime is missing there, install fails with a clear message.
+# CEF is installed only when FEATURES includes cef (see below); the
+# default build does not compile CEF at all.
 # The Widevine CDM is NOT copied at install time: install-cef leaves a
 # symlink to Chrome's WidevineCdm instead (falling back to the copy
 # staged in target/release/ by bundle_cef.sh when Chrome has none).
@@ -48,6 +51,12 @@
 CARGO ?= $(shell command -v cargo 2>/dev/null || echo $(HOME)/.cargo/bin/cargo)
 PREFIX ?= $(HOME)/.local
 DESTDIR ?=
+# Optional Cargo features (space-separated): `cef` and `servo` are
+# opt-in (they pull in large third-party runtimes that block .deb
+# packaging). Default: none (selenium-chrome only).
+#   make install FEATURES=cef         # + CEF fallback backend
+#   make install FEATURES="cef servo" # + CEF and Servo fallbacks
+FEATURES ?=
 
 BINDIR  = $(DESTDIR)$(PREFIX)/bin
 LIBDIR  = $(DESTDIR)$(PREFIX)/lib/tv-viewer
@@ -71,7 +80,7 @@ all: build
 # workspace root, so a plain `cargo build` would build only tv-viewer
 # and skip the tv-player cdylib.
 build:
-	$(CARGO) build --workspace --release
+	$(CARGO) build --workspace --release $(if $(FEATURES),--features "$(FEATURES)")
 
 # Validate the .desktop file (skipped quietly if the tool is missing).
 check:
@@ -81,7 +90,7 @@ check:
 		echo "desktop-file-validate not found, skipping validation"; \
 	fi
 
-install: build check install-cef
+install: build check $(if $(findstring cef,$(FEATURES)),install-cef)
 	install -Dm755 target/release/$(BIN) $(BINDIR)/$(BIN)
 	@if [ -f target/release/libtv_player.so ]; then \
 		install -Dm755 target/release/libtv_player.so $(LIBDIR)/libtv_player.so; \

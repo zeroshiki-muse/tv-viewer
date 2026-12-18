@@ -7,22 +7,30 @@ RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイム�
 インターネットTV・ライブ配信 (Rチャンネル、TVer ライブ、ABEMA、YouTube Live、
 NHK ONE (NHK G / NHK E)、TBS FREE、ニコニコ生放送、Twitch) も同じ画面で
 見られる。CEF (Chromium Embedded Framework) の組み込み Web ビューと
-Servo はフォールバックとして残してある (下記「Webチャンネル」参照)。
+Servo はフォールバックとしてコードは残してあるが、既定のビルドでは
+コンパイルされない (Cargo の `cef` / `servo` feature で opt-in。
+下記「Webチャンネル」参照)。
 
 ## 動作環境
 
 - Ubuntu 26.04 (検証環境): 1seg 視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tv-viewer 自体は起動し、Web チャンネルは視聴できる (1seg のみ利用不可。詳細は下記「1seg 再生部 (libtv_player.so)」参照)
-- Web チャンネルには Google Chrome と chromedriver が必要
-  (selenium-chrome バックエンド。実 Chrome の Widevine CDM を使う。
-  TVer / ABEMA / NHK ONE の DRM 保護ストリームも実 Chrome で見る)。
+- Web チャンネルにはブラウザ (Google Chrome または chromium-browser)
+  と chromedriver が必要 (selenium-chrome バックエンド。Google Chrome
+  の Widevine CDM を使う。TVer / ABEMA / NHK ONE の DRM 保護ストリーム
+  も Google Chrome で見る。chromium-browser には Widevine CDM がない
+  ため DRM は再生できないが、H.264/MSE の非 DRM チャンネルは見られる)。
   Google Chrome の Linux 版は公式には x86_64 のみ (32bit 版は廃止済み、
-  ARM64 の公式ビルドなし。ARM では Chromium はあるが実 Chrome はない)
-  ので、selenium-chrome バックエンドは x86_64 Linux でのみ動作する。
-  ARM 機等では使えず、CEF バックエンドがフォールバックになる。
-  実行環境が x86_64 であれば動作する。
-- CEF バックエンド (フォールバック) を使う場合のみ CEF ランタイムが必要
+  ARM64 の公式ビルドなし。ARM では Chromium はあるが実 Chrome はない)。
+  ブラウザの探索順は `TV_VIEWER_CHROME` → `/opt/google/chrome/chrome`
+  → `chromium-browser` (PATH) → `/snap/bin/chromium`。
+  Chromium の場合は chromedriver も snap のもの (`/usr/bin/chromedriver`)
+  を使い、プロファイルは `~/snap/chromium/common/tv-viewer-chrome`
+  (snap からは実 `~/.cache` に書けないため) に置く。
+- CEF バックエンドを使う場合のみ CEF ランタイムが必要
   (`~/.local/share/cef` に置くか、`CEF_PATH` で指定する。
-  `scripts/bundle_cef.sh` で実行ファイルの隣に束ねることもできる)
+  `scripts/bundle_cef.sh` で実行ファイルの隣に束ねることもできる)。
+  ただし CEF は既定のビルドではコンパイルされない
+  (`--features cef` で有効化。`make install FEATURES=cef`)。
 - Rust 1.100.1 (`~/.cargo/bin/cargo`)
 - 受信には gr-isdbt-jp の C++ スタンドアロン `rx1seg` を使う (Python は不要)。
   `rx1seg` は次の順に探す:
@@ -53,6 +61,11 @@ cargo build --workspace --release
 ```
 
 > `--workspace` が必須。ルートはパッケージ兼ワークスペースルートのため、素の `cargo build` では tv-viewer だけがビルドされ、`libtv_player.so` (player クレート) がビルドされない。
+>
+> CEF / Servo は既定ではコンパイルされない (Cargo の `cef` / `servo`
+> feature で opt-in)。有効化するには `cargo build --workspace --release
+> --features cef,servo` とする。`make install FEATURES=cef` でもよい
+> (FEATURES に cef を含む場合のみ CEF ランタイムもインストールされる)。
 
 ### 1seg 再生部 (libtv_player.so) — FFmpeg がなくても起動する
 
@@ -63,7 +76,7 @@ cargo build --workspace --release
 - VA-API (`--hwaccel vaapi`) も FFmpeg 経由のため、FFmpeg がない場合は VA-API も利用できない。
 - ライセンス境界は維持する: FFmpeg は LGPL、tv-viewer の Rust コードは CC0、rx1seg は GPL の別プロセス。
 
-CEF は初回ビルド時に自動でダウンロードされる (`~/.local/share/cef` に置くと
+CEF (`--features cef` を指定した場合のみ) は初回ビルド時に自動でダウンロードされる (`~/.local/share/cef` に置くと
 次回以降のビルドが速くなる。`cef-rs` リポジトリの `export-cef-dir` で作れる)。
 実行時に CEF ランタイムが必要なため、バイナリの隣に束ねる:
 
@@ -81,7 +94,7 @@ make install   # ~/.local/bin に入る (sudo 不要)
 `make install` は次を入れる:
 
 - バイナリ: `~/.local/bin/tv-viewer`
-- CEF ランタイム: `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと)
+- CEF ランタイム (FEATURES に `cef` を含む場合のみ): `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと。既定の `make install` ではインストールされない)
 - Widevine CDM: `/opt/google/chrome/WidevineCdm` へのシンボリックリンクを置く (複製しない。DRM サービスに必要。Chrome 側に CDM が無い場合は `target/release/WidevineCdm` へのリンクにフォールバックする。なければ DRM は再生できない)
 - ランチャー: `~/.local/share/applications/tv-viewer.desktop`
 - アイコン: `~/.local/share/icons/hicolor/scalable/apps/tv-viewer.svg`
@@ -294,12 +307,16 @@ Rチャンネル TV の注意: `div.chakra-skeleton > img` の alt 属性は
 ように見える (詳細は下記)。操作 (再生・音量・ログイン) は Chrome の
 ウィンドウで行い、映像と音声は Chrome のウィンドウから出る。
 CEF (Chromium) のオフスクリーン描画をタイル内に表示するバックエンドと
-Servo バックエンドはフォールバックとして残してある
-(`channels.toml` の `[[web]]` の `backend` で選べる。既定は `cef`)。
-CEF の場合はマウス/キーボード操作もページに渡し (再生ボタンのクリック、
-スクロール、検索ボックスへの文字入力など)、音声は CEF から PCM を
-受け取り 1seg と同じ cpal 出力から出す。映像と音声の同期は
-Chromium 内で行われる。
+Servo バックエンドは、コードは残してあるが既定のビルドではコンパイル
+されない (Cargo の `cef` / `servo` feature で opt-in。
+`channels.toml` の `[[web]]` の `backend` で選べる。`backend` を
+省略した場合の既定は、CEF ありのビルドでは `cef`、CEF なしのビルド
+では `selenium-chrome`)。CEF の場合はマウス/キーボード操作もページに
+渡し (再生ボタンのクリック、スクロール、検索ボックスへの文字入力など)、
+音声は CEF から PCM を受け取り 1seg と同じ cpal 出力から出す。映像と
+音声の同期は Chromium 内で行われる。CEF / Servo を指定したチャンネル
+を CEF / Servo なしのビルドで選ぶと「このビルドでは無効化されています」
+と表示される。
 
 `channels.toml` の `[[web]]` に一覧がある (134エントリ。ライブページ優先: 8サービス + ABEMA 59チャンネル + Rチャンネル 58チャンネル):
 
@@ -445,7 +462,7 @@ Chromium 内で行われる。
   型を `_MOTIF_WM_HINTS` アトムにしないと xfwm4 は無視する。
   実装は `src/xwin.rs`、std のみで X11 プロトコルを直接話す)。
 - **Servo バックエンドは実装済みだが非採用**。`src/servo.rs` に実装が
-  あり、`channels.toml` の `[[web]]` の `backend = "servo"` で選べる。
+  あり、`channels.toml` の `[[web]]` の `backend = "servo"` で選べる (既定のビルドではコンパイルされない。`--features servo` で有効化)。
   プリビルドの servoshell (Servo 0.9.0、nightly) を子プロセスで起動し、
   Twitch をネイティブ HLS (.m3u8) 経由で再生できた (CEF の #4000
   エラーは出ない。フロントページとチャンネルページで確認)。しかし、
@@ -473,30 +490,40 @@ Chromium 内で行われる。
   `iphone-safari` のみ有効。エンジン由来のプリセット
   (`windows-chrome` / `android-chrome`) は servoshell 自身の UA が
   分からないため無視される (警告を出す)。
-- **selenium-chrome バックエンドは x86_64 Linux でのみ動作する**。
+- **selenium-chrome バックエンドは Google Chrome では x86_64 Linux でのみ動作する**。
   Google Chrome の Linux 版は公式には x86_64 のみで、32bit 版は廃止済み、
-  ARM64 の公式ビルドはない (ARM では Chromium はあるが実 Chrome はない)。
-  そのため ARM 機等ではこのバックエンドは使えず、CEF バックエンドが
-  フォールバックになる。実行環境が x86_64 であれば動作する。
-- **chromedriver は公式のものを `~/.local/bin` に置くこと**。
-  Ubuntu 26.04 の `/usr/bin/chromedriver` は Chromium snap を呼び出す
-  シェルスクリプトで、snap のサンドボックス内からは実 Chrome が見えず
-  セッションを作れない (`no chrome binary at /usr/bin/google-chrome`)。
-  公式の Chrome for Testing から google-chrome と同じメジャー
-  バージョン (159) のものを取って `~/.local/bin/chromedriver` に置く。
-  パッチ番号は完全一致しなくてよい (実績: Chrome 159.0.8154.58 に対し
-  chromedriver 159.0.8154.59 で動作)。tv-viewer は
-  `TV_VIEWER_CHROMEDRIVER` → `~/.local/bin/chromedriver` → PATH の順で
-  探し、snap のスタブは PATH 上にあっても使わない。
+  ARM64 の公式ビルドはない。ARM 機等では Google Chrome の代わりに
+  chromium-browser (Chromium) を使うフォールバックがある
+  (Chromium には Widevine CDM がないため DRM は再生できない)。
+  実行環境が x86_64 であれば Google Chrome が使える。
+- **chromedriver はブラウザに合ったものを置くこと**。
+  Google Chrome 用は公式のものを `~/.local/bin` に置く。Ubuntu 26.04
+  の `/usr/bin/chromedriver` は Chromium snap を呼び出すシェルスクリプト
+  で、snap のサンドボックス内からは実 Chrome が見えずセッションを作れない
+  (`no chrome binary at /usr/bin/google-chrome`)。公式の Chrome for
+  Testing から google-chrome と同じメジャーバージョン (159) のものを取って
+  `~/.local/bin/chromedriver` に置く。パッチ番号は完全一致しなくてよい
+  (実績: Chrome 159.0.8154.58 に対し chromedriver 159.0.8154.59 で動作)。
+  tv-viewer は Google Chrome 用には `TV_VIEWER_CHROMEDRIVER` →
+  `~/.local/bin/chromedriver` → PATH の順で探し、snap のスタブは PATH
+  上にあっても使わない。Chromium 用には snap のスタブ
+  (`/usr/bin/chromedriver`、snap の chromedriver を呼ぶ) が正しい
+  ドライバなので、こちらを優先して使う。
   (入手例: `curl -sL -o /tmp/cd.zip
   https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
   && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)
-- **Chrome 本体の場所は `/opt/google/chrome/chrome` に決め打ち**。
-  (`TV_VIEWER_CHROME` で上書き可。PATH 探索はしない。)
+- **ブラウザ本体の探索順は `TV_VIEWER_CHROME` → `/opt/google/chrome/chrome` → `chromium-browser` (PATH) → `/snap/bin/chromium`**。
   実 Chrome は google-chrome-stable パッケージのもので、場所は
   `dpkg -L google-chrome-stable` で確認できる
   (パッケージの実ファイルはすべて `/opt/google/chrome/` 配下。
   `/usr/bin/google-chrome` は /etc/alternatives 経由のシンボリックリンク)。
+  Google Chrome が見つからない場合は chromium-browser (Chromium) を
+  フォールバックとして使う。Chromium には Widevine CDM がないため
+  DRM コンテンツ (TVer / ABEMA / NHK ONE) は再生できない
+  (ステータス行にその旨を表示する)。Chromium のプロファイルは
+  `~/snap/chromium/common/tv-viewer-chrome` (snap からは実 `~/.cache`
+  に書けないため。`~/.cache/tv-viewer/chrome` を指定するとセッション
+  作成が HTTP 500 で失敗する。2026-12-18 に確認)。
 - **DRM (Widevine) は CEF では使えないが、実 Chrome では再生できる**。
   CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
   libcef.so に無い)、cef-rs に CDM 登録 API も無い。プロファイル下に

@@ -28,24 +28,39 @@
 //! schedule web frames against the 1seg audio clock (the web tile is
 //! shown as soon as a new frame is painted).
 
+#[cfg(feature = "cef")]
 use std::path::PathBuf;
+#[cfg(feature = "cef")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "cef")]
 use std::sync::mpsc::Sender;
+#[cfg(feature = "cef")]
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+#[cfg(feature = "cef")]
+use anyhow::Context;
+#[cfg(feature = "cef")]
 use cef::{args::Args, *};
 
 /// CEF event-flag bits (cef_event_flags_t).
+#[allow(dead_code)]
 pub const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
+#[allow(dead_code)]
 pub const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
+#[allow(dead_code)]
 pub const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
+#[allow(dead_code)]
 pub const EVENTFLAG_LEFT_MOUSE_BUTTON: u32 = 1 << 4;
+#[allow(dead_code)]
 pub const EVENTFLAG_MIDDLE_MOUSE_BUTTON: u32 = 1 << 5;
+#[allow(dead_code)]
 pub const EVENTFLAG_RIGHT_MOUSE_BUTTON: u32 = 1 << 6;
+#[allow(dead_code)]
 pub const EVENTFLAG_COMMAND_DOWN: u32 = 1 << 7;
 
 /// Set once the CEF context is initialized (browser process).
+#[cfg(feature = "cef")]
 static CEF_READY: AtomicBool = AtomicBool::new(false);
 
 /// Platform token CEF puts in its default User-Agent on Linux
@@ -144,6 +159,28 @@ pub fn resolve_user_agent(spec: &str, default_ua: &str) -> Option<String> {
 /// If this process is a CEF helper (renderer, GPU, utility, ...), run it
 /// and exit; returns true. Browser process: returns false.
 /// Must run before anything else in main().
+/// CEF is compiled out of this build (see the `cef` feature): there
+/// are no helper subprocesses to run.
+#[cfg(not(feature = "cef"))]
+pub fn cef_subprocess_main() -> bool {
+    false
+}
+
+/// CEF is compiled out of this build (see the `cef` feature).
+#[cfg(not(feature = "cef"))]
+pub fn init() -> Result<()> {
+    anyhow::bail!("CEF is disabled in this build (rebuild with --features cef)")
+}
+
+/// CEF is compiled out of this build: nothing to pump.
+#[cfg(not(feature = "cef"))]
+pub fn pump() {}
+
+/// CEF is compiled out of this build: nothing to shut down.
+#[cfg(not(feature = "cef"))]
+pub fn shutdown() {}
+
+#[cfg(feature = "cef")]
 pub fn cef_subprocess_main() -> bool {
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::new();
@@ -171,6 +208,7 @@ pub fn cef_subprocess_main() -> bool {
 /// event loop starts. Pumps the message loop until the CEF context is
 /// ready (up to ~5 s). Returns an error if CEF cannot start, in which
 /// case the caller should run 1seg-only.
+#[cfg(feature = "cef")]
 pub fn init() -> Result<()> {
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let dir = cef_dir().context(
@@ -218,17 +256,20 @@ pub fn init() -> Result<()> {
 }
 
 /// Pump CEF messages (external message pump). Call every GUI tick.
+#[cfg(feature = "cef")]
 pub fn pump() {
     do_message_loop_work();
 }
 
 /// Shut CEF down. Call after the GUI event loop exits, on the main thread.
+#[cfg(feature = "cef")]
 pub fn shutdown() {
     cef::shutdown();
 }
 
 /// Where the CEF runtime lives (libcef.so + .pak files).
 /// Order: $CEF_PATH, ~/.local/share/cef, next to the executable.
+#[cfg(feature = "cef")]
 pub fn cef_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("CEF_PATH") {
         let pb = PathBuf::from(p);
@@ -253,6 +294,7 @@ pub fn cef_dir() -> Option<PathBuf> {
 }
 
 /// CEF profile (cookies, local storage, logins) directory.
+#[cfg(feature = "cef")]
 fn cache_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home).join(".cache/tv-viewer/cef");
@@ -273,6 +315,7 @@ fn cache_dir() -> PathBuf {
 /// (com.widevine.alpha) is unavailable in this build, so DRM services
 /// cannot play protected streams. The switches are still passed (they
 /// are harmless no-ops) in case a future CEF honours them.
+#[cfg(feature = "cef")]
 fn widevine_cdm() -> Option<(String, String)> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -303,6 +346,7 @@ fn widevine_cdm() -> Option<(String, String)> {
 }
 
 /// Minimal `"version": "x.y.z"` extraction from a manifest.json.
+#[allow(dead_code)]
 fn parse_manifest_version(manifest: &str) -> Option<String> {
     let key = manifest.find("\"version\"")?;
     let rest = &manifest[key + "\"version\"".len()..];
@@ -314,6 +358,7 @@ fn parse_manifest_version(manifest: &str) -> Option<String> {
 
 /// Latest painted frame (BGRA, full view). Written by the CEF render
 /// handler (CEF UI thread), read by the GUI (egui thread).
+#[cfg(feature = "cef")]
 #[derive(Default)]
 pub struct WebFrame {
     pub width: u32,
@@ -323,6 +368,7 @@ pub struct WebFrame {
 }
 
 /// One CEF browser (reused across web channels; navigate with load_url).
+#[cfg(feature = "cef")]
 pub struct WebBrowser {
     browser: Browser,
     frame: Arc<Mutex<WebFrame>>,
@@ -336,6 +382,7 @@ pub struct WebBrowser {
     ua_spec: Arc<Mutex<Option<String>>>,
 }
 
+#[cfg(feature = "cef")]
 impl WebBrowser {
     /// Create a browser loading `url` at `width` x `height` (CSS pixels).
     /// `audio_tx` receives interleaved f32 PCM at `out_rate`/`out_channels`
@@ -508,11 +555,13 @@ impl WebBrowser {
 
 // ---- CEF app / handlers (cef-rs wrap macros) ----
 
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebApp {
     widevine: Option<(String, String)>,
 }
 
+#[cfg(feature = "cef")]
 impl WebApp {
     pub fn new() -> Self {
         Self {
@@ -521,6 +570,7 @@ impl WebApp {
     }
 }
 
+#[cfg(feature = "cef")]
 wrap_app! {
     pub(crate) struct WebAppBuilder {
         app: WebApp,
@@ -579,15 +629,18 @@ wrap_app! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl WebAppBuilder {
     pub fn build(app: WebApp) -> App {
         Self::new(app)
     }
 }
 
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebBrowserProcessHandler;
 
+#[cfg(feature = "cef")]
 wrap_browser_process_handler! {
     pub(crate) struct BrowserProcessHandlerBuilder {
         handler: WebBrowserProcessHandler,
@@ -600,18 +653,21 @@ wrap_browser_process_handler! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl BrowserProcessHandlerBuilder {
     pub fn build(handler: WebBrowserProcessHandler) -> BrowserProcessHandler {
         Self::new(handler)
     }
 }
 
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebRenderHandler {
     frame: Arc<Mutex<WebFrame>>,
     size: Arc<Mutex<(u32, u32)>>,
 }
 
+#[cfg(feature = "cef")]
 wrap_render_handler! {
     pub(crate) struct RenderHandlerBuilder {
         handler: WebRenderHandler,
@@ -656,12 +712,14 @@ wrap_render_handler! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl RenderHandlerBuilder {
     pub fn build(handler: WebRenderHandler) -> RenderHandler {
         Self::new(handler)
     }
 }
 
+#[cfg(feature = "cef")]
 #[derive(Default)]
 struct AudioState {
     sample_rate: i32,
@@ -669,6 +727,7 @@ struct AudioState {
     started: bool,
 }
 
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebAudioHandler {
     tx: Option<Sender<Vec<f32>>>,
@@ -678,6 +737,7 @@ pub(crate) struct WebAudioHandler {
     packets: Arc<Mutex<u64>>,
 }
 
+#[cfg(feature = "cef")]
 wrap_audio_handler! {
     pub(crate) struct AudioHandlerBuilder {
         handler: WebAudioHandler,
@@ -771,18 +831,21 @@ wrap_audio_handler! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl AudioHandlerBuilder {
     pub fn build(handler: WebAudioHandler) -> AudioHandler {
         Self::new(handler)
     }
 }
 
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebLoadHandler {
     status: Arc<Mutex<String>>,
     loading: Arc<Mutex<bool>>,
 }
 
+#[cfg(feature = "cef")]
 wrap_load_handler! {
     pub(crate) struct LoadHandlerBuilder {
         handler: WebLoadHandler,
@@ -840,6 +903,7 @@ wrap_load_handler! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl LoadHandlerBuilder {
     pub fn build(handler: WebLoadHandler) -> LoadHandler {
         Self::new(handler)
@@ -858,11 +922,13 @@ impl LoadHandlerBuilder {
 /// IMPORTANT: `on_before_resource_load` must return RV_CONTINUE
 /// (`ReturnValue::CONTINUE`) — its Default is RV_CANCEL, which would
 /// cancel every request.
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebRequestHandler {
     ua_spec: Arc<Mutex<Option<String>>>,
 }
 
+#[cfg(feature = "cef")]
 wrap_request_handler! {
     pub(crate) struct RequestHandlerBuilder {
         handler: WebRequestHandler,
@@ -888,17 +954,20 @@ wrap_request_handler! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl RequestHandlerBuilder {
     pub fn build(handler: WebRequestHandler) -> RequestHandler {
         Self::new(handler)
     }
 }
 
+#[cfg(feature = "cef")]
 #[derive(Clone)]
 pub(crate) struct WebResourceRequestHandler {
     ua_spec: Arc<Mutex<Option<String>>>,
 }
 
+#[cfg(feature = "cef")]
 wrap_resource_request_handler! {
     pub(crate) struct ResourceRequestHandlerBuilder {
         handler: WebResourceRequestHandler,
@@ -935,12 +1004,14 @@ wrap_resource_request_handler! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl ResourceRequestHandlerBuilder {
     pub fn build(handler: WebResourceRequestHandler) -> ResourceRequestHandler {
         Self::new(handler)
     }
 }
 
+#[cfg(feature = "cef")]
 wrap_client! {
     pub(crate) struct ClientBuilder {
         render_handler: RenderHandler,
@@ -968,6 +1039,7 @@ wrap_client! {
     }
 }
 
+#[cfg(feature = "cef")]
 impl ClientBuilder {
     pub fn build(
         render_handler: RenderHandler,
@@ -982,6 +1054,7 @@ impl ClientBuilder {
 /// Interleave planar CEF audio (one slice per channel) and resample to
 /// the output rate/channels (linear interpolation). Output is stereo
 /// (or mono if the output device is mono).
+#[allow(dead_code)]
 fn resample_interleave(
     channels: &[&[f32]],
     in_rate: i32,

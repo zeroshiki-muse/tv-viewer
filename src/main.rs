@@ -27,6 +27,7 @@ mod refresh;
 mod player;
 mod player_lib;
 mod receiver;
+#[cfg(feature = "servo")]
 mod servo;
 mod web;
 mod xwin;
@@ -238,15 +239,21 @@ fn main() -> Result<()> {
             .with_title("tv-viewer"),
         ..Default::default()
     };
-    // Real Google Chrome (selenium-chrome backend, DRM services):
-    // available when google-chrome + chromedriver are installed.
-    // Official Chrome for Linux is x86_64 only, so this is false on
-    // ARM and other architectures (CEF is the fallback there).
+    // Real browser (selenium-chrome backend, DRM services):
+    // available when a browser (google-chrome or chromium-browser)
+    // + a matching chromedriver are installed. Official Chrome for
+    // Linux is x86_64 only; on ARM and other architectures the
+    // Chromium fallback is used instead (CEF is opt-in via
+    // --features cef).
     let chrome_available = chrome::available();
     log::info!("selenium-chrome backend available: {chrome_available}");
     // Servo (servoshell backend, Twitch): available when a servoshell
-    // binary is installed (see servo::servoshell_binary).
+    // binary is installed (see servo::servoshell_binary). Compiled
+    // out unless the `servo` feature is enabled.
+    #[cfg(feature = "servo")]
     let servo_available = servo::available();
+    #[cfg(not(feature = "servo"))]
+    let servo_available = false;
     log::info!("servo backend available: {servo_available}");
     // CEF (web channels): initialize before the event loop; if it fails,
     // 1seg still works and the Web row is hidden.
@@ -284,8 +291,8 @@ fn main() -> Result<()> {
 fn print_help() {
     eprintln!(
         "tv-viewer: watch Japanese 1seg live (RTL-SDR + gr-isdbt-jp (rx1seg))\n\
-         and internet TV / live streaming (embedded Chromium/CEF,\n\
-         or real Google Chrome via Selenium for DRM services)\n\
+         and internet TV / live streaming (real Chrome / Chromium via\n\
+         Selenium; embedded Chromium/CEF is opt-in via --features cef)\n\
          \n\
          Usage:\n\
          \x20 tv-viewer                       GUI, live (pick a channel)\n\

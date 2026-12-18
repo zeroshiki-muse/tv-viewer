@@ -73,77 +73,217 @@ use thirtyfour::prelude::*;
 
 use crate::xwin::{self, X11};
 
-/// Chrome profile (cookies, logins) directory.
-pub fn chrome_profile_dir() -> PathBuf {
+/// Chrome profile (cookies, logins) directory, for the resolved browser.
+///
+/// Google Chrome uses ~/.cache/tv-viewer/chrome as before. Chromium
+/// (snap) cannot write there: the snap confinement hides dot-directories
+/// under the real $HOME, so session creation fails (HTTP 500 from
+/// chromedriver). The snap's own writable, persistent directory is
+/// ~/snap/chromium/common/, so Chromium uses
+/// ~/snap/chromium/common/tv-viewer-chrome instead. (Verified
+/// 2026-12-18: ~/.cache profile -> 500, snap/common profile -> session
+/// OK, example.com title read back.)
+pub fn chrome_profile_dir_for(kind: BrowserKind) -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".cache/tv-viewer/chrome");
+        let home = PathBuf::from(home);
+        return match kind {
+            BrowserKind::Chromium => home.join("snap/chromium/common/tv-viewer-chrome"),
+            BrowserKind::Chrome => home.join(".cache/tv-viewer/chrome"),
+        };
     }
     std::env::temp_dir().join("tv-viewer-chrome")
+}
+
+/// Chrome profile (cookies, logins) directory, for the resolved browser
+/// (see [`chrome_profile_dir_for`]).
+pub fn chrome_profile_dir() -> PathBuf {
+    chrome_profile_dir_for(browser_kind().unwrap_or(BrowserKind::Chrome))
 }
 
 /// Real Chrome binary of the google-chrome-stable package.
 const GOOGLE_CHROME_BIN: &str = "/opt/google/chrome/chrome";
 
-/// Path to the google-chrome binary.
-///
-/// Hardcoded to the real Chrome of the google-chrome-stable package:
-/// `/opt/google/chrome/chrome`. The `TV_VIEWER_CHROME` environment
-/// variable may still override it. There is deliberately no PATH
-/// lookup: `/usr/bin/google-chrome` is only a symlink chain through
-/// /etc/alternatives and `/usr/bin/google-chrome-stable`, and a PATH
-/// lookup can be shadowed by a stub (the /usr/bin/chromedriver
-/// Chromium-snap stub is the precedent). The location was confirmed
-/// with `dpkg -L google-chrome-stable`: the package's real files
-/// (chrome binary, launcher, WidevineCdm) all live under
-/// `/opt/google/chrome/`.
-pub fn chrome_binary() -> Option<String> {
-    resolve_chrome_binary(std::env::var("TV_VIEWER_CHROME").ok().as_deref())
+/// Chromium fallback: `/usr/bin/chromium-browser` (the Ubuntu
+/// transitional package, which execs the chromium snap) is found via
+/// PATH; `/snap/bin/chromium` is the snap binary itself.
+const SNAP_CHROMIUM_BIN: &str = "/snap/bin/chromium";
+
+/// Which browser the resolved binary is: Google Chrome (Widevine DRM
+/// works) or Chromium (no Widevine CDM: DRM services cannot play).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserKind {
+    Chrome,
+    Chromium,
 }
 
-/// Pure search logic for [`chrome_binary`], factored out for testing
-/// (the live function only reads the env override and forwards it).
-fn resolve_chrome_binary(env_override: Option<&str>) -> Option<String> {
+impl BrowserKind {
+    /// From a binary path: `chromium` / `chromium-browser` basenames
+    /// are Chromium, anything else is Google Chrome.
+    fn from_path(path: &str) -> Self {
+        match Path::new(path).file_name().and_then(|b| b.to_str()) {
+            Some("chromium") | Some("chromium-browser") => BrowserKind::Chromium,
+            _ => BrowserKind::Chrome,
+        }
+    }
+
+    /// True when this browser can play Widevine DRM services
+    /// (TVer / ABEMA / NHK ONE). Chromium ships no Widevine CDM.
+    pub fn has_widevine(&self) -> bool {
+        matches!(self, BrowserKind::Chrome)
+    }
+}
+
+/// A resolved browser binary: path + kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserBinary {
+    pub path: String,
+    pub kind: BrowserKind,
+}
+
+/// Resolve the browser binary.
+///
+/// Search order: 1. `TV_VIEWER_CHROME` env override (kind from the
+/// basename), 2. the real Chrome of the google-chrome-stable package
+/// (`/opt/google/chrome/chrome`, confirmed with
+/// `dpkg -L google-chrome-stable`), 3. Chromium fallback:
+/// `chromium-browser` on PATH (the Ubuntu transitional package execs
+/// the chromium snap), then `/snap/bin/chromium`.
+///
+/// There is deliberately no PATH lookup for Google Chrome:
+/// `/usr/bin/google-chrome` is only a symlink chain through
+/// /etc/alternatives and `/usr/bin/google-chrome-stable`, and a PATH
+/// lookup can be shadowed by a stub (the /usr/bin/chromedriver
+/// Chromium-snap stub is the precedent). The Chromium fallback is
+/// the exception: on a system without google-chrome-stable there is
+/// no hardcoded Chromium location, so PATH is the only way to find
+/// the distro's Chromium.
+pub fn browser_binary() -> Option<BrowserBinary> {
+    resolve_browser_binary(
+        std::env::var("TV_VIEWER_CHROME").ok().as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+/// Pure search logic for [`browser_binary`], factored out for testing
+/// (the live function only reads the env override and PATH).
+fn resolve_browser_binary(
+    env_override: Option<&str>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<BrowserBinary> {
     if let Some(p) = env_override.filter(|p| !p.is_empty()) {
-        return Some(p.to_string());
+        return Some(BrowserBinary {
+            path: p.to_string(),
+            kind: BrowserKind::from_path(p),
+        });
     }
     if Path::new(GOOGLE_CHROME_BIN).is_file() {
-        return Some(GOOGLE_CHROME_BIN.to_string());
+        return Some(BrowserBinary {
+            path: GOOGLE_CHROME_BIN.to_string(),
+            kind: BrowserKind::Chrome,
+        });
+    }
+    if let Some(p) = find_on_path("chromium-browser", path_var) {
+        return Some(BrowserBinary {
+            path: p,
+            kind: BrowserKind::Chromium,
+        });
+    }
+    if Path::new(SNAP_CHROMIUM_BIN).is_file() {
+        return Some(BrowserBinary {
+            path: SNAP_CHROMIUM_BIN.to_string(),
+            kind: BrowserKind::Chromium,
+        });
     }
     None
 }
 
-/// Path to chromedriver (`TV_VIEWER_CHROMEDRIVER` wins, then
-/// `~/.local/bin/chromedriver`, else PATH).
-///
-/// The `~/.local/bin` step matters: on Ubuntu 26.04 `/usr/bin/chromedriver`
-/// is a shell script that execs the chromium *snap*'s chromedriver, which
-/// runs inside the snap sandbox and cannot see (or launch) the real
-/// Google Chrome. The official Chrome-for-Testing chromedriver (same major
-/// version as google-chrome; patch may differ by one) belongs in
-/// `~/.local/bin` — see README. A snap-stub candidate on PATH is skipped.
-pub fn chromedriver_binary() -> Option<String> {
-    // 1. Explicit override.
-    if let Ok(p) = std::env::var("TV_VIEWER_CHROMEDRIVER") {
-        if !p.is_empty() {
-            return Some(p);
-        }
-    }
-    // 2. User-local official chromedriver.
-    if let Some(home) = std::env::var_os("HOME") {
-        let p = PathBuf::from(home).join(".local/bin/chromedriver");
+/// First `name` on PATH that is a file, if any.
+fn find_on_path(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<String> {
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
+        let p = dir.join(name);
         if p.is_file() {
             return Some(p.to_string_lossy().into_owned());
         }
     }
-    // 3. PATH, skipping the Ubuntu chromium-snap stub.
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let p = dir.join("chromedriver");
-        if p.is_file() && !is_snap_stub(&p) {
-            return Some(p.to_string_lossy().into_owned());
+    None
+}
+
+/// Path to the browser binary (Google Chrome, or the Chromium
+/// fallback). Kept for callers that only need the path.
+pub fn chrome_binary() -> Option<String> {
+    browser_binary().map(|b| b.path)
+}
+
+/// Which browser the resolved binary is (None when no browser found).
+pub fn browser_kind() -> Option<BrowserKind> {
+    browser_binary().map(|b| b.kind)
+}
+
+/// Path to chromedriver, for the resolved browser
+/// (`TV_VIEWER_CHROMEDRIVER` wins).
+///
+/// Google Chrome: `~/.local/bin/chromedriver` (the official
+/// Chrome-for-Testing build), else PATH skipping the Ubuntu
+/// chromium-snap stub (it runs inside the snap sandbox and cannot
+/// see or launch the real Google Chrome).
+///
+/// Chromium: the Ubuntu chromium-snap stub (`/usr/bin/chromedriver`,
+/// which execs the snap's own chromedriver) IS the right driver for
+/// the snap Chromium, so it is preferred here;
+/// `/snap/bin/chromium.chromedriver` next, then any chromedriver on
+/// PATH.
+pub fn chromedriver_binary() -> Option<String> {
+    resolve_chromedriver_binary(
+        browser_kind(),
+        std::env::var("TV_VIEWER_CHROMEDRIVER").ok().as_deref(),
+        std::env::var_os("HOME").as_deref().map(Path::new),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+/// Pure search logic for [`chromedriver_binary`], factored out for
+/// testing.
+fn resolve_chromedriver_binary(
+    kind: Option<BrowserKind>,
+    env_override: Option<&str>,
+    home: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<String> {
+    // 1. Explicit override (either browser).
+    if let Some(p) = env_override.filter(|p| !p.is_empty()) {
+        return Some(p.to_string());
+    }
+    match kind {
+        Some(BrowserKind::Chromium) => {
+            // 2. The snap stub IS the chromium driver.
+            if Path::new("/usr/bin/chromedriver").is_file() {
+                return Some("/usr/bin/chromedriver".to_string());
+            }
+            if Path::new("/snap/bin/chromium.chromedriver").is_file() {
+                return Some("/snap/bin/chromium.chromedriver".to_string());
+            }
+            find_on_path("chromedriver", path_var)
+        }
+        _ => {
+            // 2. User-local official chromedriver.
+            if let Some(home) = home {
+                let p = home.join(".local/bin/chromedriver");
+                if p.is_file() {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+            // 3. PATH, skipping the Ubuntu chromium-snap stub.
+            let path_var = path_var?;
+            for dir in std::env::split_paths(path_var) {
+                let p = dir.join("chromedriver");
+                if p.is_file() && !is_snap_stub(&p) {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+            None
         }
     }
-    None
 }
 
 /// True if `path` is the Ubuntu chromium-snap stub script (starts with a
@@ -158,26 +298,33 @@ fn is_snap_stub(path: &Path) -> bool {
     head.starts_with(b"#!") && head.windows(4).any(|w| w == b"snap")
 }
 
-/// Is the selenium-chrome backend usable here? Needs both google-chrome
-/// and a chromedriver binary. (On ARM / non-x86_64 Linux there is no
-/// official Google Chrome, so this is false and the CEF backend is the
-/// fallback.)
+/// Is the selenium-chrome backend usable here? Needs a browser binary
+/// (Google Chrome or Chromium) and a chromedriver for it. (On ARM /
+/// non-x86_64 Linux there is no official Google Chrome; Chromium from
+/// the distro is the fallback there.)
 pub fn available() -> bool {
     chrome_binary().is_some() && chromedriver_binary().is_some()
 }
 
-/// `google-chrome --version` -> "159.0.8154.58" (None if it cannot run).
+/// `<browser> --version` -> "159.0.8154.58" (None if it cannot run).
+/// Google Chrome prints "Google Chrome 159.0.8154.58"; Chromium
+/// prints "Chromium 159.0.8154.58 snap" — take the token that looks
+/// like a dotted version either way.
 pub fn chrome_version() -> Option<String> {
     let bin = chrome_binary()?;
     let out = Command::new(&bin).arg("--version").output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    // "Google Chrome 159.0.8154.58"
-    let v = text.trim().rsplit(' ').next()?;
-    if v.split('.').count() == 4 && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        Some(v.to_string())
-    } else {
-        None
-    }
+    parse_version(&text)
+}
+
+/// Pull the dotted version out of a `--version` line (see
+/// [`chrome_version`]).
+fn parse_version(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|t| {
+            t.split('.').count() == 4 && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        .map(|t| t.to_string())
 }
 
 /// The User-Agent real Chrome on Linux sends, built from its version.
@@ -288,7 +435,7 @@ impl ChromeBackend {
     fn start_inner(profile_dir: PathBuf, headless: bool) -> Result<Self> {
         if !available() {
             anyhow::bail!(
-                "selenium-chrome backend unavailable: need google-chrome and chromedriver in PATH (official Google Chrome for Linux is x86_64 only)"
+                "selenium-chrome backend unavailable: need a browser (google-chrome or chromium-browser) and a matching chromedriver"
             );
         }
         let (tx, rx) = std::sync::mpsc::channel::<ChromeCmd>();
@@ -2134,12 +2281,19 @@ async fn run_driver(
     let chrome_bin = match chrome_binary() {
         Some(p) => p,
         None => {
-            set_error(&state, "google-chrome not found in PATH".to_string());
+            set_error(
+                &state,
+                "no browser found (google-chrome or chromium-browser)".to_string(),
+            );
             return;
         }
     };
     if let Some(v) = chrome_version() {
-        log::info!("chrome: google-chrome {v} ({chrome_bin})");
+        let kind = match browser_kind() {
+            Some(BrowserKind::Chromium) => "chromium",
+            _ => "google-chrome",
+        };
+        log::info!("chrome: {kind} {v} ({chrome_bin})");
     }
     let port = free_port();
     let log_path = profile_dir
@@ -2561,14 +2715,8 @@ async fn click_first_video(driver: &WebDriver) -> Result<bool> {
 mod tests {
     use super::*;
 
-    fn parse_version(text: &str) -> Option<String> {
-        let v = text.trim().rsplit(' ').next()?;
-        if v.split('.').count() == 4 && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
-            Some(v.to_string())
-        } else {
-            None
-        }
-    }
+    // The real parse_version (shared with chrome_version()).
+    use super::parse_version;
 
     /// The player-driver scripts must stay self-contained (no
     /// requestFullscreen: fullscreen is within the window).
@@ -2606,6 +2754,11 @@ mod tests {
             Some("159.0.8154.58".to_string())
         );
         assert_eq!(parse_version("Google Chrome 159.0.8154.58\n"), Some("159.0.8154.58".to_string()));
+        // Chromium prints a trailing "snap" after the version.
+        assert_eq!(
+            parse_version("Chromium 159.0.8154.58 snap"),
+            Some("159.0.8154.58".to_string())
+        );
         assert_eq!(parse_version(""), None);
         assert_eq!(parse_version("chromium"), None);
     }
@@ -2635,33 +2788,104 @@ mod tests {
     }
 
     #[test]
-    fn chrome_binary_is_hardcoded() {
-        // Env override wins over the hardcoded path.
+    fn browser_binary_search_order() {
+        use std::ffi::OsStr;
+        // Env override wins over everything (kind from the basename).
         assert_eq!(
-            resolve_chrome_binary(Some("/custom/chrome")),
-            Some("/custom/chrome".to_string())
+            resolve_browser_binary(Some("/custom/chrome"), None),
+            Some(BrowserBinary {
+                path: "/custom/chrome".to_string(),
+                kind: BrowserKind::Chrome,
+            })
         );
-        // An empty env override is ignored; the hardcoded path is
-        // used when installed, None otherwise.
+        assert_eq!(
+            resolve_browser_binary(Some("/usr/bin/chromium-browser"), None),
+            Some(BrowserBinary {
+                path: "/usr/bin/chromium-browser".to_string(),
+                kind: BrowserKind::Chromium,
+            })
+        );
+        // An empty env override is ignored.
+        let no_override = resolve_browser_binary(Some(""), None);
+        let plain = resolve_browser_binary(None, None);
+        assert_eq!(no_override, plain);
+        // With no override and no PATH, the hardcoded Chrome wins
+        // when installed, else the snap Chromium binary, else None.
         let expected = if Path::new(GOOGLE_CHROME_BIN).is_file() {
-            Some(GOOGLE_CHROME_BIN.to_string())
+            Some(BrowserBinary {
+                path: GOOGLE_CHROME_BIN.to_string(),
+                kind: BrowserKind::Chrome,
+            })
+        } else if Path::new(SNAP_CHROMIUM_BIN).is_file() {
+            Some(BrowserBinary {
+                path: SNAP_CHROMIUM_BIN.to_string(),
+                kind: BrowserKind::Chromium,
+            })
         } else {
             None
         };
-        assert_eq!(resolve_chrome_binary(None), expected);
-        assert_eq!(resolve_chrome_binary(Some("")), expected);
+        assert_eq!(plain, expected);
+        // PATH lookup must NOT shadow the hardcoded Chrome when it
+        // is installed. (Where Chrome is absent, chromium-browser on
+        // PATH legitimately wins — that is the fallback — so this
+        // assertion only applies on a Chrome machine.)
+        if Path::new(GOOGLE_CHROME_BIN).is_file() {
+            let with_path = resolve_browser_binary(None, Some(OsStr::new("/usr/bin")));
+            assert_eq!(with_path, plain);
+        }
     }
 
     #[test]
-    fn chrome_binary_hardcoded_live() {
+    fn browser_binary_hardcoded_live() {
         // On this machine the real Chrome lives in /opt/google/chrome.
         // Skipped (no assertion) where that install is absent.
         if !Path::new(GOOGLE_CHROME_BIN).is_file() {
             return;
         }
         assert_eq!(
-            resolve_chrome_binary(None).as_deref(),
-            Some(GOOGLE_CHROME_BIN)
+            resolve_browser_binary(None, None),
+            Some(BrowserBinary {
+                path: GOOGLE_CHROME_BIN.to_string(),
+                kind: BrowserKind::Chrome,
+            })
+        );
+    }
+
+    #[test]
+    fn chromedriver_search_by_browser_kind() {
+        use std::ffi::OsStr;
+        // Chromium: the snap stub (/usr/bin/chromedriver) IS the
+        // driver, even though the Chrome search skips it.
+        if Path::new("/usr/bin/chromedriver").is_file() {
+            assert_eq!(
+                resolve_chromedriver_binary(
+                    Some(BrowserKind::Chromium),
+                    None,
+                    None,
+                    Some(OsStr::new("/usr/bin"))
+                ),
+                Some("/usr/bin/chromedriver".to_string())
+            );
+        }
+        // Chrome: the snap stub on PATH is skipped.
+        assert_eq!(
+            resolve_chromedriver_binary(
+                Some(BrowserKind::Chrome),
+                None,
+                Some(Path::new("/nonexistent-home")),
+                Some(OsStr::new("/usr/bin"))
+            ),
+            None
+        );
+        // Env override wins for either browser.
+        assert_eq!(
+            resolve_chromedriver_binary(
+                Some(BrowserKind::Chromium),
+                Some("/custom/chromedriver"),
+                None,
+                None
+            ),
+            Some("/custom/chromedriver".to_string())
         );
     }
 

@@ -25,11 +25,15 @@ use eframe::egui;
 use crate::audio::{AudioMode, AudioOutput};
 use crate::chrome::{self, ChromeBackend};
 use crate::refresh::{self, RefreshResult};
+#[cfg(feature = "servo")]
 use crate::servo::{self, ServoBackend};
 use crate::config::{Channel, Config, WebChannel};
 use crate::player::{AudioChunk, HwAccel, Player, PlayerEvent, ServiceInfo, StreamInfo, VideoFrame};
 use crate::receiver::{FileReceiver, Rx1segReceiver, Receiver};
-use crate::web::{self, WebBrowser};
+use crate::web;
+#[cfg(feature = "cef")]
+use crate::web::WebBrowser;
+#[cfg(feature = "cef")]
 use cef::{KeyEvent, KeyEventType, MouseButtonType};
 
 pub struct ViewerApp {
@@ -75,6 +79,7 @@ pub struct ViewerApp {
     /// Prebuilt servoshell available (Servo backend).
     servo_available: bool,
     /// Web browser (CEF), created lazily on the first web channel.
+    #[cfg(feature = "cef")]
     web: Option<WebBrowser>,
     /// Selenium/Chrome backend (all web channels), created lazily on the
     /// first selenium-chrome channel. Kept alive across web->web
@@ -107,6 +112,7 @@ pub struct ViewerApp {
     /// the first servo channel. One servoshell child process; restarted
     /// on channel switch (servoshell has no navigation IPC). Closed
     /// when leaving a Servo channel or on exit.
+    #[cfg(feature = "servo")]
     servo: Option<ServoBackend>,
     /// Current web channel (mutually exclusive with 1seg `current`).
     current_web: Option<WebChannel>,
@@ -207,6 +213,7 @@ impl ViewerApp {
             cef_available,
             chrome_available,
             servo_available,
+            #[cfg(feature = "cef")]
             web: None,
             chrome: None,
             chrome_tile_rect: None,
@@ -215,6 +222,7 @@ impl ViewerApp {
             pending_chrome_navigate: None,
             parent_win: None,
             parent_win_last_try: None,
+            #[cfg(feature = "servo")]
             servo: None,
             current_web: None,
             web_texture: None,
@@ -307,9 +315,18 @@ impl ViewerApp {
                 self.stop_playback_inner(false);
                 self.start_chrome_channel(channel);
             }
+            #[cfg(feature = "servo")]
             "servo" => {
                 // Like selenium-chrome: a separate window, kept alive
                 // across servo->servo switches; stop everything else.
+                self.stop_playback_inner(false);
+                self.start_servo_channel(channel);
+            }
+            #[cfg(not(feature = "servo"))]
+            "servo" => {
+                // Like selenium-chrome: a separate window, kept alive
+                // across servo->servo switches; stop everything else.
+                // The dispatcher reports that Servo is disabled here.
                 self.stop_playback_inner(false);
                 self.start_servo_channel(channel);
             }
@@ -321,11 +338,28 @@ impl ViewerApp {
     }
 
     /// CEF backend: embedded web view in the egui tile.
+    #[allow(unused_variables)] // `channel` is unused when the cef feature is off
     fn start_cef_channel(&mut self, channel: &WebChannel) {
         if !self.cef_available {
-            self.status = "Web (CEF) が利用できません".to_string();
+            #[cfg(feature = "cef")]
+            {
+                self.status = "Web (CEF) が利用できません".to_string();
+            }
+            #[cfg(not(feature = "cef"))]
+            {
+                self.status =
+                    "このビルドではCEFは無効化されています（--features cef で有効化）"
+                        .to_string();
+            }
             return;
         }
+        #[cfg(feature = "cef")]
+        self.start_cef_channel_inner(channel);
+    }
+
+    /// CEF backend implementation (only compiled with the `cef` feature).
+    #[cfg(feature = "cef")]
+    fn start_cef_channel_inner(&mut self, channel: &WebChannel) {
         // Create the browser lazily; reuse it for later switches.
         if self.web.is_none() {
             match WebBrowser::new(
@@ -364,7 +398,7 @@ impl ViewerApp {
     fn start_chrome_channel(&mut self, channel: &WebChannel) {
         if !self.chrome_available {
             self.status =
-                "Chrome (Selenium) が利用できません (google-chrome と chromedriver が必要です)"
+                "Chrome (Selenium) が利用できません (google-chrome または chromium-browser と chromedriver が必要です)"
                     .to_string();
             return;
         }
@@ -379,6 +413,16 @@ impl ViewerApp {
                     return;
                 }
             }
+        }
+        // Chromium has no Widevine CDM (verified 2026-12-18: EME
+        // requestMediaKeySystemAccess('com.widevine.alpha') ->
+        // NotSupportedError), so DRM services (TVer / ABEMA / NHK ONE)
+        // cannot play on it. Say so in the status line; non-DRM
+        // channels (H.264/MSE work in Chromium) play normally.
+        if chrome::browser_kind().is_some_and(|k| !k.has_widevine()) {
+            log::warn!(
+                "chromium has no Widevine CDM: DRM services (TVer / ABEMA / NHK ONE) cannot play"
+            );
         }
         // Per-site User-Agent spoofing, resolved against real Chrome's
         // own UA. ChromeOptions --user-agent changes the header AND
@@ -405,14 +449,36 @@ impl ViewerApp {
         self.current_web = Some(channel.clone());
         self.current = None;
         self.playing = true; // drives the repaint loop (status polling)
-        self.status = format!("Chrome: {} {} (タイルに表示)", channel.id, channel.name);
+        self.status = if chrome::browser_kind().is_some_and(|k| !k.has_widevine()) {
+            format!(
+                "Chromium: {} {} (タイルに表示) — DRMコンテンツは再生できません（Widevineなし）",
+                channel.id, channel.name
+            )
+        } else {
+            format!("Chrome: {} {} (タイルに表示)", channel.id, channel.name)
+        };
         log::info!("chrome channel -> {} {}", channel.id, channel.url);
     }
 
     /// Servo backend: prebuilt servoshell in a separate window
     /// (Twitch: H.264 via GStreamer). The egui tile shows a
     /// placeholder; the video and audio come from the Servo window.
+    #[allow(unused_variables)] // `channel` is unused when the servo feature is off
     fn start_servo_channel(&mut self, channel: &WebChannel) {
+        #[cfg(not(feature = "servo"))]
+        {
+            self.status =
+                "このビルドではServoは無効化されています（--features servo で有効化）"
+                    .to_string();
+            return;
+        }
+        #[cfg(feature = "servo")]
+        self.start_servo_channel_inner(channel);
+    }
+
+    /// Servo backend implementation (only compiled with the `servo` feature).
+    #[cfg(feature = "servo")]
+    fn start_servo_channel_inner(&mut self, channel: &WebChannel) {
         if !self.servo_available {
             self.status = "Servo が利用できません (servoshell が必要です)".to_string();
             return;
@@ -485,6 +551,7 @@ impl ViewerApp {
     /// Close the Servo backend (kill servoshell).
     /// Called when leaving a Servo channel, on stop, and on app exit.
     fn close_servo(&mut self) {
+        #[cfg(feature = "servo")]
         if let Some(mut s) = self.servo.take() {
             s.close();
         }
@@ -570,6 +637,7 @@ impl ViewerApp {
         self.current = None;
         // Stop web media: navigate to about:blank so a web stream does
         // not keep playing behind the 1seg picture.
+        #[cfg(feature = "cef")]
         if let Some(web) = &self.web {
             web.load_url("about:blank");
         }
@@ -641,12 +709,29 @@ impl ViewerApp {
             .unwrap_or(false)
     }
 
+    /// "Chrome" or "Chromium" for the resolved browser, for labels.
+    fn browser_name(&self) -> &'static str {
+        if chrome::browser_kind().is_some_and(|k| !k.has_widevine()) {
+            "Chromium"
+        } else {
+            "Chrome"
+        }
+    }
+
     /// Is the current web channel on the Servo backend?
+    #[cfg(feature = "servo")]
     fn is_servo_channel(&self) -> bool {
         self.current_web
             .as_ref()
             .map(|w| w.backend() == "servo")
             .unwrap_or(false)
+    }
+
+    /// Is the current web channel on the Servo backend?
+    /// (Servo is compiled out of this build, so never.)
+    #[cfg(not(feature = "servo"))]
+    fn is_servo_channel(&self) -> bool {
+        false
     }
 
     /// Is the current web channel on a separate-window backend
@@ -721,14 +806,18 @@ impl ViewerApp {
     /// lives in that window, so the tile shows a placeholder.
     fn show_web_video(&mut self, ui: &mut egui::Ui) {
         if self.is_external_window_channel() {
-            let backend = if self.is_servo_channel() { "Servo" } else { "Chrome" };
+            let backend = if self.is_servo_channel() {
+                "Servo"
+            } else {
+                self.browser_name()
+            };
             let heading = if self.is_servo_channel() {
                 "Servoの別ウィンドウで再生中".to_string()
             } else {
                 // The Chrome window is overlaid exactly on this tile
                 // (see follow_chrome); this text sits behind it and
                 // only shows if Chrome fails to appear.
-                "Chromeで再生中（タイルに表示）".to_string()
+                format!("{backend}で再生中（タイルに表示）")
             };
             // The tile rect is the whole remaining central area, NOT
             // the centered_and_justified response (that is only the
@@ -768,8 +857,11 @@ impl ViewerApp {
             size.x = avail.y * 16.0 / 9.0;
         }
         // Resize the CEF view to the tile size (clamped).
+        #[cfg(feature = "cef")]
         let vw = (size.x as u32).clamp(320, 1280);
+        #[cfg(feature = "cef")]
         let vh = (size.y as u32).clamp(180, 720);
+        #[cfg(feature = "cef")]
         if let Some(web) = &self.web {
             web.resize(vw, vh);
         }
@@ -780,6 +872,16 @@ impl ViewerApp {
 
     /// Forward egui pointer/keyboard input over the web tile to CEF.
     fn forward_web_input(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        #[cfg(feature = "cef")]
+        self.forward_web_input_cef(ui, rect);
+        #[cfg(not(feature = "cef"))]
+        let _ = (ui, rect);
+    }
+
+    /// Forward egui pointer/keyboard input over the web tile to CEF.
+    /// (Only compiled with the `cef` feature.)
+    #[cfg(feature = "cef")]
+    fn forward_web_input_cef(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Gather input state first (no self borrow).
         let (
             hover_pos,
@@ -1092,6 +1194,7 @@ impl eframe::App for ViewerApp {
         // Upload a new web frame, if CEF painted one (CEF backend only;
         // separate-window backends show a placeholder, not a tile).
         if self.current_web.is_some() && !self.is_external_window_channel() {
+            #[cfg(feature = "cef")]
             if let Some(web) = &self.web {
                 if let Some((w, h, bgra, serial)) = web.latest_frame(self.web_frame_serial) {
                     self.web_frame_serial = serial;
@@ -1176,6 +1279,7 @@ impl eframe::App for ViewerApp {
         // Servo backend: surface spawn failures in the status line
         // (e.g. servoshell exiting right after start).
         if self.is_servo_channel() {
+            #[cfg(feature = "servo")]
             if let Some(servo) = &mut self.servo {
                 let st = servo.state();
                 if let Some(e) = st.last_error {
@@ -1383,16 +1487,23 @@ impl eframe::App for ViewerApp {
                         if let Some(chrome) = &self.chrome {
                             let st = chrome.state();
                             if st.running {
-                                ui.label("Chromeで再生中（タイルに表示）");
+                                ui.label(format!(
+                                    "{}で再生中（タイルに表示）",
+                                    self.browser_name()
+                                ));
                             }
                         }
-                    } else if self.is_servo_channel() {
+                    }
+                    #[cfg(feature = "servo")]
+                    if self.is_servo_channel() {
                         if let Some(servo) = &mut self.servo {
                             if servo.state().running {
                                 ui.label("Servoで再生中（別ウィンドウ）");
                             }
                         }
-                    } else if let Some(web) = &self.web {
+                    }
+                    #[cfg(feature = "cef")]
+                    if let Some(web) = &self.web {
                         if web.is_loading() {
                             ui.label("読み込み中…");
                         }
@@ -1514,6 +1625,7 @@ fn available_genres(config: &Config) -> Vec<String> {
 }
 
 /// egui key -> Windows virtual-key code for CEF key events.
+#[cfg(feature = "cef")]
 fn key_vk(key: egui::Key) -> Option<i32> {
     use egui::Key;
     Some(match key {
@@ -1573,6 +1685,7 @@ fn key_vk(key: egui::Key) -> Option<i32> {
 }
 
 /// Typed character -> Windows virtual-key code (for CEF CHAR events).
+#[cfg(feature = "cef")]
 fn char_vk(ch: char) -> i32 {
     match ch {
         'a'..='z' => ch as i32 - 'a' as i32 + 0x41,

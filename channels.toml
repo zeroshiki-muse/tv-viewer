@@ -60,8 +60,10 @@ freq_mhz = 557.142857
 # Internet TV / live streaming. All web channels use
 # "selenium-chrome" (real Google Chrome via Selenium/chromedriver in
 # a separate window that follows the egui tile; see README).
-# "cef" (default when backend is absent; embedded CEF web view in the
-# egui tile) and "servo" (prebuilt servoshell in a separate window;
+# "cef" (default when backend is absent AND the build enables the cef
+# feature; embedded CEF web view in the egui tile. In the default
+# build the default is "selenium-chrome" instead) and "servo" (prebuilt
+# servoshell in a separate window;
 # H.264 via GStreamer. Implemented but NOT adopted (separate window,
 # no audio, slow) — kept in src/servo.rs for reference. Servo has no
 # MSE/EME, so YouTube Live and DRM services do not play there)

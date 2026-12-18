@@ -51,7 +51,8 @@ pub struct WebChannel {
     /// None (default) = no spoofing, CEF sends its own UA.
     #[serde(default)]
     pub user_agent: Option<String>,
-    /// Backend: "cef" (default, embedded CEF web view in the egui tile),
+    /// Backend: "cef" (default when the `cef` feature is enabled;
+    /// embedded CEF web view in the egui tile),
     /// "selenium-chrome" (real Google Chrome via Selenium /
     /// chromedriver, in a separate window; now used for all web
     /// channels — DRM services need Widevine, which CEF cannot
@@ -70,17 +71,39 @@ pub struct WebChannel {
     pub click_css: Option<String>,
 }
 
+/// Default backend when a web channel has no `backend` field: "cef"
+/// when the `cef` feature is enabled, else "selenium-chrome" (the
+/// only built-in web backend left in a CEF-less build).
+#[cfg(feature = "cef")]
+fn default_backend() -> &'static str {
+    "cef"
+}
+
+/// Default backend when a web channel has no `backend` field: "cef"
+/// when the `cef` feature is enabled, else "selenium-chrome" (the
+/// only built-in web backend left in a CEF-less build).
+#[cfg(not(feature = "cef"))]
+fn default_backend() -> &'static str {
+    "selenium-chrome"
+}
+
 impl WebChannel {
-    /// Backend for this channel: "cef" (default), "selenium-chrome",
-    /// or "servo". Unknown values warn and fall back to "cef".
+    /// Backend for this channel: "cef" (default when the `cef`
+    /// feature is enabled), "selenium-chrome", or "servo". Unknown
+    /// values warn and fall back to the default.
     pub fn backend(&self) -> &str {
         match self.backend.as_deref() {
-            None | Some("cef") => "cef",
+            None => default_backend(),
+            Some("cef") => "cef",
             Some("selenium-chrome") => "selenium-chrome",
             Some("servo") => "servo",
             Some(other) => {
-                log::warn!("unknown backend {other:?} for web channel {}, using cef", self.id);
-                "cef"
+                log::warn!(
+                    "unknown backend {other:?} for web channel {}, using {}",
+                    self.id,
+                    default_backend()
+                );
+                default_backend()
             }
         }
     }

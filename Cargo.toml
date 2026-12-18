@@ -5,7 +5,9 @@
 # CC0 1.0 Universal. scripts/rx1seg_live.py is derived from gr-isdbt
 # (GPL-3.0-or-later); see NOTICE.md for the per-file list.
 # The `cef` crate (CEF bindings) and the CEF runtime are third-party
-# (Apache-2.0/MIT and BSD, respectively); see NOTICE.md.
+# (Apache-2.0/MIT and BSD, respectively); see NOTICE.md. The `cef`
+# feature is opt-in (see [features]); the default build does not
+# compile CEF, so .deb packaging does not need the 1.6 GB runtime.
 # The 1seg demux/decode code lives in the tv-player crate (player/,
 # cdylib -> libtv_player.so), loaded with dlopen only when 1seg
 # playback is needed. This binary does not link FFmpeg, so it still
@@ -19,10 +21,19 @@ version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"
 
+[features]
+# CEF and Servo are opt-in: they pull in large third-party runtimes
+# (CEF 1.6 GB, servoshell) that block .deb packaging, so the default
+# build is selenium-chrome only. The code stays in the tree; enable
+# with `cargo build --features cef,servo` (see README.md).
+default = []
+cef = ["dep:cef"]
+servo = []
+
 [dependencies]
 eframe = "0.38"
 cpal = "0.18"
-cef = "158"
+cef = { version = "158", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
