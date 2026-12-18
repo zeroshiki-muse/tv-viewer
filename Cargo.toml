@@ -6,6 +6,13 @@
 # (GPL-3.0-or-later); see NOTICE.md for the per-file list.
 # The `cef` crate (CEF bindings) and the CEF runtime are third-party
 # (Apache-2.0/MIT and BSD, respectively); see NOTICE.md.
+# The 1seg demux/decode code lives in the tv-player crate (player/,
+# cdylib -> libtv_player.so), loaded with dlopen only when 1seg
+# playback is needed. This binary does not link FFmpeg, so it still
+# starts on a system without FFmpeg (see README.md).
+[workspace]
+members = [".", "player"]
+
 [package]
 name = "tv-viewer"
 version = "0.2.0"
@@ -13,8 +20,6 @@ edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"
 
 [dependencies]
-ffmpeg-next = "8"
-arib = "0.3"
 eframe = "0.38"
 cpal = "0.18"
 cef = "158"
@@ -30,6 +35,8 @@ env_logger = "0.11"
 thirtyfour = "0.38"
 # kill(2) / signal(2) for ending the Chrome tv-viewer opened (see chrome.rs).
 libc = "0.2"
+# dlopen for the 1seg player library (see player_lib.rs).
+libloading = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [profile.release]

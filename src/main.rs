@@ -25,9 +25,9 @@ mod chrome;
 mod config;
 mod refresh;
 mod player;
+mod player_lib;
 mod receiver;
 mod servo;
-mod vaapi;
 mod web;
 mod xwin;
 

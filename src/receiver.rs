@@ -117,6 +117,14 @@ fn find_rx1seg() -> Result<PathBuf> {
     )
 }
 
+/// Is `rx1seg` available on this system? Cached: the lookup only
+/// scans PATH and the filesystem, so it is cheap, but there is no
+/// need to repeat it every frame.
+pub fn rx1seg_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| find_rx1seg().is_ok())
+}
+
 /// gr-isdbt-jp `rx1seg` run as a child process.
 ///
 /// Spawns `rx1seg`, which writes TS to a FIFO. The C++ process owns the

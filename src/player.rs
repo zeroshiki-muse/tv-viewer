@@ -5,34 +5,38 @@
 // See CC0-1.0.txt for the full legal text.
 //
 // Note: this file uses (but does not contain) third-party libraries
-// (ffmpeg-next, arib, eframe, cpal, serde, toml, anyhow, log,
-// env_logger); those libraries remain under their own licenses.
+// (eframe, cpal, serde, toml, anyhow, log, env_logger, libloading);
+// those libraries remain under their own licenses.
+// The demux/decode code itself lives in the tv-player crate
+// (libtv_player.so), which links ffmpeg-next and arib.
 // See NOTICE.md.
 
-//! Playback: ffmpeg-next demux/decode + optional arib SI parsing.
+//! Playback: 1seg / TS demux + decode via the dynamically loaded
+//! `libtv_player.so` (see `player_lib`), plus PTS-based video
+//! scheduling (`VideoScheduler`, pure Rust, lives here).
 //!
 //! The player only consumes MPEG-TS (from a file, a FIFO fed by a receiver,
 //! or stdin). It does not know what a 1seg or a full-seg is: that is the
 //! receiver's job. So the same player works for 1seg today and full-seg
 //! later, as long as the TS reaches it.
+//!
+//! When the player library cannot be loaded (no FFmpeg on the system),
+//! `Player::start` reports `PlayerEvent::Error` and decodes nothing;
+//! the app still starts and Web channels keep working.
 
-use anyhow::{Context, Result};
-use ffmpeg_next as ffmpeg;
-use ffmpeg_next::format::sample::{Sample, Type as SampleType};
-use ffmpeg_next::media::Type;
+use crate::player_lib;
+use anyhow::Result;
 use std::collections::VecDeque;
-use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver as MpscReceiver, Sender, SyncSender};
+use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 
 /// Hardware decoding choice. Default is software; VA-API is opt-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HwAccel {
+    /// Discriminants are the ABI values passed to libtv_player.so.
     #[default]
-    None,
-    Vaapi,
+    None = 0,
+    Vaapi = 1,
 }
 
 impl HwAccel {
@@ -105,20 +109,29 @@ pub enum PlayerEvent {
     Error(String),
 }
 
+/// A 1seg player: a thin wrapper over the dynamically loaded
+/// `libtv_player.so` (see `player_lib`).
+///
+/// When the library cannot be loaded (no FFmpeg on the system),
+/// `start` still returns a player, but it immediately reports
+/// `PlayerEvent::Error` ("1segを利用できません: ...") on the event
+/// channel and decodes nothing. Callers keep working: the GUI shows
+/// the error in the status line and Web channels are unaffected.
+/// Use `player_available()` to check upfront (e.g. before starting
+/// the receiver, so a missing FFmpeg does not waste the tuner).
 pub struct Player {
-    handle: Option<JoinHandle<()>>,
-    stop_flag: Arc<AtomicBool>,
+    handle: Option<*mut std::ffi::c_void>,
+    lib: Option<Arc<player_lib::PlayerLib>>,
     stats: Arc<Mutex<PlayerStats>>,
 }
 
 impl Player {
-    /// Start decoding `ts_url` (file path, FIFO path, or "-" for stdin)
-    /// in a background thread. Audio is resampled to `audio_rate` Hz,
-    /// `audio_channels` channels, f32 packed.
-    /// `tx` carries video/control events (bounded channel in the GUI:
-    /// when the scheduler's queue is full the decoder is throttled);
-    /// `audio_tx` carries decoded audio chunks (unbounded: audio must
-    /// never block the decoder, the cpal queue absorbs it).
+    /// Start decoding `ts_url` (file path, FIFO path, or "-" for stdin).
+    /// Audio is resampled to `audio_rate` Hz, `audio_channels` channels,
+    /// f32 packed. `tx` carries video/control events (bounded channel in
+    /// the GUI: when the scheduler's queue is full the decoder is
+    /// throttled); `audio_tx` carries decoded audio chunks (unbounded:
+    /// audio must never block the decoder, the cpal queue absorbs it).
     pub fn start(
         ts_url: String,
         audio_rate: u32,
@@ -128,54 +141,123 @@ impl Player {
         tx: SyncSender<PlayerEvent>,
         audio_tx: Sender<AudioChunk>,
     ) -> Self {
-        let stop_flag = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Mutex::new(PlayerStats::default()));
-        let flag = stop_flag.clone();
-        let stats_clone = stats.clone();
-        let handle = thread::spawn(move || {
-            decode_loop(
-                &ts_url,
-                audio_rate,
-                audio_channels,
-                enable_arib,
-                hwaccel,
-                &tx,
-                &audio_tx,
-                &flag,
-                &stats_clone,
-            );
-        });
-        Self {
-            handle: Some(handle),
-            stop_flag,
-            stats,
-        }
-    }
-
-    pub fn stop(&mut self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
-            // Join with a timeout: the decode thread can be stuck opening a
-            // FIFO whose writer died. Detach it in that case rather than hang.
-            let (tx, rx) = std::sync::mpsc::channel::<()>();
-            std::thread::spawn(move || {
-                let _ = handle.join();
-                let _ = tx.send(());
-            });
-            if rx.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
-                log::warn!("player thread did not exit in 5s, detaching");
+        match player_lib::player_lib().as_ref() {
+            Ok(lib) => {
+                let ctx = Box::into_raw(Box::new(player_lib::CallbacksCtx {
+                    event_tx: tx,
+                    audio_tx,
+                }));
+                let url = player_lib::c_string(ts_url);
+                let handle = unsafe {
+                    (lib.start)(
+                        url.as_ptr(),
+                        audio_rate,
+                        audio_channels,
+                        enable_arib as i32,
+                        hwaccel as u32,
+                        &player_lib::CALLBACKS,
+                        ctx as *mut std::ffi::c_void,
+                    )
+                };
+                if handle.is_null() {
+                    // Start failed: free ctx and report the error.
+                    let ctx = unsafe { Box::from_raw(ctx) };
+                    let _ = ctx.event_tx.send(PlayerEvent::Error(
+                        "1segプレイヤーの起動に失敗しました".to_string(),
+                    ));
+                    Self {
+                        handle: None,
+                        lib: None,
+                        stats,
+                    }
+                } else {
+                    Self {
+                        handle: Some(handle),
+                        lib: Some(lib.clone()),
+                        stats,
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(PlayerEvent::Error(format!("1segを利用できません: {e}")));
+                Self {
+                    handle: None,
+                    lib: None,
+                    stats,
+                }
             }
         }
     }
 
+    pub fn stop(&mut self) {
+        if let (Some(handle), Some(lib)) = (self.handle.take(), self.lib.take()) {
+            // Cache stats before stopping: the library forgets them.
+            self.refresh_stats();
+            let ctx = unsafe { (lib.stop)(handle) };
+            if !ctx.is_null() {
+                unsafe {
+                    drop(Box::from_raw(ctx as *mut player_lib::CallbacksCtx));
+                }
+            }
+            // Null ctx: the decode thread was detached; the ctx is
+            // leaked deliberately (the thread may still call back).
+        }
+    }
+
     pub fn stats(&self) -> PlayerStats {
+        self.refresh_stats();
         self.stats.lock().unwrap().clone()
+    }
+
+    fn refresh_stats(&self) {
+        if let (Some(handle), Some(lib)) = (self.handle, self.lib.as_ref()) {
+            let mut out = player_lib::TvPlayerStats::default();
+            if unsafe { (lib.stats)(handle, &mut out) } {
+                *self.stats.lock().unwrap() = PlayerStats {
+                    packets: out.packets,
+                    video_frames: out.video_frames,
+                    audio_frames: out.audio_frames,
+                    dropped: out.dropped,
+                };
+            }
+        }
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Is 1seg playback available (the player library loaded)?
+pub fn player_available() -> bool {
+    player_lib::player_lib().is_ok()
+}
+
+/// Why 1seg is unavailable, if it is.
+pub fn player_unavailable_reason() -> Option<String> {
+    match player_lib::player_lib().as_ref() {
+        Ok(_) => None,
+        Err(e) => Some(e.clone()),
+    }
+}
+
+/// Encode one RGB24 frame as a PNG file (via the player library's
+/// ffmpeg PNG encoder). Fails when the library is unavailable.
+pub fn save_png(rgb: &[u8], width: u32, height: u32, path: &str) -> Result<()> {
+    let loaded = player_lib::player_lib();
+    let lib = match loaded.as_ref() {
+        Ok(lib) => lib,
+        Err(e) => anyhow::bail!("PNG保存には1segプレイヤーが必要です: {e}"),
+    };
+    let cpath = player_lib::c_string(path.to_string());
+    let rc = unsafe { (lib.save_png)(rgb.as_ptr(), rgb.len(), width, height, cpath.as_ptr()) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        anyhow::bail!("PNG encoder failed")
     }
 }
 
@@ -364,665 +446,4 @@ impl VideoScheduler {
             std::time::Duration::from_secs_f64(due_in.min(0.5))
         })
     }
-}
-
-/// A `Read` fed by an mpsc channel (used to feed the arib demuxer).
-struct ChannelReader {
-    rx: MpscReceiver<Vec<u8>>,
-    buf: VecDeque<u8>,
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        while self.buf.is_empty() {
-            match self.rx.recv() {
-                Ok(chunk) => self.buf.extend(chunk),
-                Err(_) => return Ok(0), // sender dropped: EOF
-            }
-        }
-        let n = out.len().min(self.buf.len());
-        for (i, b) in self.buf.drain(..n).enumerate() {
-            out[i] = b;
-        }
-        Ok(n)
-    }
-}
-
-/// Handle one SI table: SDT -> service name, EIT -> current event.
-fn handle_table(table: arib::ts::table::Table, info: &mut ServiceInfo, tx: &SyncSender<PlayerEvent>) {
-    match table {
-        arib::ts::table::Table::Sdt(sdt) => {
-            for service in &sdt.services {
-                for desc in &service.descriptors {
-                    if let arib::ts::descriptor::Descriptor::Service(sd) = desc {
-                        info.service_id = service.service_id;
-                        info.service_name = arib::text::decode(&sd.service_name);
-                    }
-                }
-            }
-            if !info.service_name.is_empty() {
-                let _ = tx.send(PlayerEvent::ServiceInfo(info.clone()));
-            }
-        }
-        arib::ts::table::Table::Eit(eit) => {
-            for event in &eit.events {
-                if event.running_status != 4 {
-                    continue;
-                }
-                info.service_id = eit.service_id;
-                for desc in &event.descriptors {
-                    if let arib::ts::descriptor::Descriptor::ShortEvent(se) = desc {
-                        info.event_title = arib::text::decode(&se.event_name);
-                        info.event_text = arib::text::decode(&se.text);
-                    }
-                }
-                if !info.event_title.is_empty() {
-                    let _ = tx.send(PlayerEvent::ServiceInfo(info.clone()));
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Parse SDT/EIT with the arib crate and report service / program info.
-fn arib_loop(reader: ChannelReader, tx: SyncSender<PlayerEvent>) {
-    let demux = arib::ts::demux::Demuxer::new(reader);
-    let mut info = ServiceInfo::default();
-    for item in demux {
-        let Ok(packet) = item else { break };
-        let arib::demux::Packet::Signaling(arib::demux::SignalingEvent::Ts { table, .. }) = packet
-        else {
-            continue;
-        };
-        handle_table(table, &mut info, &tx);
-    }
-}
-
-/// Tee thread: read the receiver FIFO, write it to the ffmpeg FIFO, and
-/// forward copies to the arib parser (best effort; drops when full).
-fn tee_loop(src_path: String, dst_path: String, arib_tx: SyncSender<Vec<u8>>) {
-    let mut src = match std::fs::File::open(&src_path) {
-        Ok(f) => f,
-        Err(e) => {
-            log::error!("tee: cannot open {src_path}: {e}");
-            return;
-        }
-    };
-    let mut dst = match std::fs::File::create(&dst_path) {
-        Ok(f) => f,
-        Err(e) => {
-            log::error!("tee: cannot open {dst_path}: {e}");
-            return;
-        }
-    };
-    let mut buf = vec![0u8; 188 * 64];
-    loop {
-        match src.read(&mut buf) {
-            Ok(0) => break, // EOF: receiver stopped
-            Ok(n) => {
-                if dst.write_all(&buf[..n]).is_err() {
-                    break;
-                }
-                let _ = arib_tx.try_send(buf[..n].to_vec());
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-fn is_fifo(path: &str) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    std::fs::metadata(path)
-        .map(|m| m.file_type().is_fifo())
-        .unwrap_or(false)
-}
-
-/// Convert a frame PTS (in `tb` seconds per unit) to seconds on the
-/// broadcast timeline. Falls back to monotonic interpolation from the
-/// previous frame when the frame carries no timestamp (NOPTS at stream
-/// start). Returns None until the first real timestamp arrives.
-fn pts_seconds(pts: Option<i64>, tb: f64, last: &mut Option<f64>, step: f64) -> Option<f64> {
-    if tb <= 0.0 {
-        return None;
-    }
-    if let Some(p) = pts {
-        let s = p as f64 * tb;
-        *last = Some(s);
-        Some(s)
-    } else if let Some(prev) = *last {
-        let s = prev + step;
-        *last = Some(s);
-        Some(s)
-    } else {
-        None
-    }
-}
-
-fn decode_loop(
-    ts_url: &str,
-    audio_rate: u32,
-    audio_channels: u16,
-    enable_arib: bool,
-    hwaccel: HwAccel,
-    tx: &SyncSender<PlayerEvent>,
-    audio_tx: &Sender<AudioChunk>,
-    stop_flag: &Arc<AtomicBool>,
-    stats: &Arc<Mutex<PlayerStats>>,
-) {
-    let _ = ffmpeg::init();
-
-    // --- arib SI parsing -------------------------------------------------
-    // Live (FIFO): tee the bytes to the arib demuxer.
-    // File: the arib demuxer opens the file itself.
-    let mut ffmpeg_url = ts_url.to_string();
-    if enable_arib {
-        if is_fifo(ts_url) {
-            let (arib_tx, arib_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(512);
-            let tee_fifo = format!("{ts_url}.tee");
-            if std::path::Path::new(&tee_fifo).exists() {
-                let _ = std::fs::remove_file(&tee_fifo);
-            }
-            if std::process::Command::new("mkfifo")
-                .arg(&tee_fifo)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            {
-                let src = ts_url.to_string();
-                let dst = tee_fifo.clone();
-                thread::spawn(move || tee_loop(src, dst, arib_tx));
-                let tx2 = tx.clone();
-                thread::spawn(move || {
-                    arib_loop(
-                        ChannelReader {
-                            rx: arib_rx,
-                            buf: VecDeque::new(),
-                        },
-                        tx2,
-                    )
-                });
-                ffmpeg_url = tee_fifo;
-            } else {
-                log::warn!("arib: could not create tee FIFO, continuing without SI");
-            }
-        } else {
-            let tx3 = tx.clone();
-            let path2 = ts_url.to_string();
-            thread::spawn(move || {
-                if let Ok(file) = std::fs::File::open(&path2) {
-                    file_arib_loop(file, tx3);
-                }
-            });
-        }
-    }
-
-    if let Err(e) = run_decoder(
-        &ffmpeg_url,
-        audio_rate,
-        audio_channels,
-        hwaccel,
-        tx,
-        audio_tx,
-        stop_flag,
-        stats,
-    ) {
-        log::error!("decoder error: {e:#}");
-        let _ = tx.send(PlayerEvent::Error(format!("{e:#}")));
-        return;
-    }
-    let _ = tx.send(PlayerEvent::Finished);
-}
-
-/// arib demuxer fed directly from a file (recorded TS playback).
-fn file_arib_loop(file: std::fs::File, tx: SyncSender<PlayerEvent>) {
-    let demux = arib::ts::demux::Demuxer::new(file);
-    let mut info = ServiceInfo::default();
-    for item in demux {
-        let Ok(packet) = item else { break };
-        let arib::demux::Packet::Signaling(arib::demux::SignalingEvent::Ts { table, .. }) = packet
-        else {
-            continue;
-        };
-        handle_table(table, &mut info, &tx);
-    }
-}
-
-/// Open the video decoder. With Vaapi, try hardware first; any failure
-/// (no device, no hw config, open error) falls back to software with a
-/// warning — never an error, never a crash.
-fn open_video_decoder(
-    params: ffmpeg::codec::Parameters,
-    hwaccel: HwAccel,
-) -> Result<ffmpeg::decoder::Video> {
-    if hwaccel == HwAccel::Vaapi {
-        let mut ctx = ffmpeg::codec::context::Context::from_parameters(params.clone())
-            .context("video codec context")?;
-        match crate::vaapi::arm(&mut ctx) {
-            Ok(()) => match ctx.decoder().video() {
-                Ok(dec) => {
-                    log::info!("video decoder: VA-API hardware decode");
-                    return Ok(dec);
-                }
-                Err(e) => {
-                    log::warn!("VA-API open failed ({e:#}); falling back to software decode");
-                }
-            },
-            Err(e) => {
-                log::warn!("VA-API unavailable ({e:#}); falling back to software decode");
-            }
-        }
-    }
-    ffmpeg::codec::context::Context::from_parameters(params)
-        .context("video codec context")?
-        .decoder()
-        .video()
-        .context("video decoder")
-}
-
-fn run_decoder(
-    url: &str,
-    audio_rate: u32,
-    audio_channels: u16,
-    hwaccel: HwAccel,
-    tx: &SyncSender<PlayerEvent>,
-    audio_tx: &Sender<AudioChunk>,
-    stop_flag: &Arc<AtomicBool>,
-    stats: &Arc<Mutex<PlayerStats>>,
-) -> Result<()> {
-    // Live FIFO input: ffmpeg's defaults (probesize 5 MB, analyzeduration
-    // 5 s) hang the probe for ~96 s at 1seg's ~52 kB/s, because the
-    // timestamps are NOPTS while probing so analyzeduration never fires
-    // and only the probesize limit ends it. Shrink the probe for FIFOs:
-    // 512 kB (~10 s worst case, typically 1-2 s to the first IDR).
-    let mut input = if is_fifo(url) {
-        let mut opts = ffmpeg::Dictionary::new();
-        opts.set("probesize", "524288");
-        opts.set("analyzeduration", "2000000");
-        ffmpeg::format::input_with_dictionary(&url, opts).context("cannot open TS input")?
-    } else {
-        ffmpeg::format::input(&url).context("cannot open TS input")?
-    };
-
-    let video_stream = input
-        .streams()
-        .best(Type::Video)
-        .context("no video stream")?;
-    let video_idx = video_stream.index();
-    let audio_stream = input.streams().best(Type::Audio);
-    let audio_idx = audio_stream.as_ref().map(|s| s.index());
-
-    let mut video_decoder = open_video_decoder(video_stream.parameters(), hwaccel)?;
-    // Whether any decoded frame actually arrived as a VA-API (GPU)
-    // frame. This is the honest source for the decoder shown in the UI:
-    // arming VA-API is only a request, the frames are the proof.
-    let mut hw_used = false;
-    let fps = {
-        let r = video_stream.avg_frame_rate();
-        if r.denominator() == 0 {
-            0.0
-        } else {
-            r.numerator() as f64 / r.denominator() as f64
-        }
-    };
-
-    // The decoder's dimensions/format can be undetermined at this point:
-    // when the probe window (small for live FIFOs) misses the SPS/PPS,
-    // width/height are 0 and format is AV_PIX_FMT_NONE. Creating the
-    // scaler from those values aborts the whole process inside
-    // libswscale (assertion in swscale_internal.h, SIGABRT). So the
-    // scaler is created lazily, from the first *decoded* frame, which
-    // always carries valid parameters; it is recreated if the parameters
-    // change mid-stream. StreamInfo is likewise sent on the first valid
-    // frame, with real dimensions.
-    let mut scaler: Option<ffmpeg::software::scaling::context::Context> = None;
-    let mut scaler_key: Option<(ffmpeg::format::Pixel, u32, u32)> = None;
-    let mut stream_info_sent = false;
-
-    let mut audio_decoder = None;
-    // Same story for audio: the resampler is created lazily, from the
-    // first decoded audio frame, so undetermined stream parameters at
-    // open time cannot poison it. The decoder itself is safe to create
-    // from PMT parameters (it needs no dimensions).
-    let mut resampler: Option<ffmpeg::software::resampling::context::Context> = None;
-    let mut audio_dead = false;
-    if let Some(stream) = &audio_stream {
-        let dec = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-            .context("audio codec context")?
-            .decoder()
-            .audio();
-        if let Ok(dec) = dec {
-            audio_decoder = Some(dec);
-        }
-    }
-    let has_audio = audio_decoder.is_some();
-    // Stream time bases (seconds per PTS unit; 1/90000 for TS video).
-    // Decoded frame PTS values are in these units.
-    let video_tb = {
-        let tb = video_stream.time_base();
-        if tb.denominator() == 0 {
-            0.0
-        } else {
-            tb.numerator() as f64 / tb.denominator() as f64
-        }
-    };
-    let audio_tb = audio_stream
-        .as_ref()
-        .map(|s| {
-            let tb = s.time_base();
-            if tb.denominator() == 0 {
-                0.0
-            } else {
-                tb.numerator() as f64 / tb.denominator() as f64
-            }
-        })
-        .unwrap_or(0.0);
-    let mut last_video_pts: Option<f64> = None;
-    let mut last_audio_pts: Option<f64> = None;
-
-    let mut video_frame = ffmpeg::util::frame::Video::empty();
-    let mut audio_frame = ffmpeg::util::frame::Audio::empty();
-
-    for (stream, packet) in input.packets() {
-        if stop_flag.load(Ordering::SeqCst) {
-            break;
-        }
-        stats.lock().unwrap().packets += 1;
-        if stream.index() == video_idx {
-            if video_decoder.send_packet(&packet).is_err() {
-                continue;
-            }
-            drain_video(
-                &mut video_decoder,
-                &mut scaler,
-                &mut scaler_key,
-                &mut video_frame,
-                tx,
-                stats,
-                fps,
-                has_audio,
-                &mut stream_info_sent,
-                &mut hw_used,
-                video_tb,
-                &mut last_video_pts,
-            );
-        } else if Some(stream.index()) == audio_idx {
-            if let Some(dec) = audio_decoder.as_mut() {
-                if dec.send_packet(&packet).is_err() {
-                    continue;
-                }
-                drain_audio(
-                    dec,
-                    &mut resampler,
-                    &mut audio_dead,
-                    &mut audio_frame,
-                    audio_tx,
-                    stats,
-                    audio_rate,
-                    audio_channels,
-                    audio_tb,
-                    &mut last_audio_pts,
-                );
-            }
-        }
-    }
-    // Drain decoders at EOF.
-    let _ = video_decoder.send_eof();
-    drain_video(
-        &mut video_decoder,
-        &mut scaler,
-        &mut scaler_key,
-        &mut video_frame,
-        tx,
-        stats,
-        fps,
-        has_audio,
-        &mut stream_info_sent,
-        &mut hw_used,
-        video_tb,
-        &mut last_video_pts,
-    );
-    if let Some(dec) = audio_decoder.as_mut() {
-        let _ = dec.send_eof();
-        drain_audio(
-            dec,
-            &mut resampler,
-            &mut audio_dead,
-            &mut audio_frame,
-            audio_tx,
-            stats,
-            audio_rate,
-            audio_channels,
-            audio_tb,
-            &mut last_audio_pts,
-        );
-    }
-    Ok(())
-}
-
-fn drain_video(
-    decoder: &mut ffmpeg::decoder::Video,
-    scaler: &mut Option<ffmpeg::software::scaling::context::Context>,
-    scaler_key: &mut Option<(ffmpeg::format::Pixel, u32, u32)>,
-    frame: &mut ffmpeg::util::frame::Video,
-    tx: &SyncSender<PlayerEvent>,
-    stats: &Arc<Mutex<PlayerStats>>,
-    fps: f64,
-    has_audio: bool,
-    stream_info_sent: &mut bool,
-    hw_used: &mut bool,
-    video_tb: f64,
-    last_pts: &mut Option<f64>,
-) {
-    while decoder.receive_frame(frame).is_ok() {
-        // Read the PTS from the decoded frame *before* the VA-API
-        // download: av_hwframe_transfer_data does not copy timestamps
-        // to the downloaded frame.
-        let raw_pts = frame.pts().or_else(|| frame.timestamp());
-        // VA-API frames live in GPU memory: download to system memory
-        // before anything else. Hardware frames must never reach swscale.
-        let sys_frame;
-        let frame: &ffmpeg::util::frame::Video = if frame.format() == ffmpeg::format::Pixel::VAAPI
-        {
-            *hw_used = true;
-            let mut dl = ffmpeg::util::frame::Video::empty();
-            match crate::vaapi::download(frame, &mut dl) {
-                Ok(()) => {
-                    sys_frame = dl;
-                    &sys_frame
-                }
-                Err(e) => {
-                    log::warn!("dropping VA-API frame (download failed): {e:#}");
-                    continue;
-                }
-            }
-        } else {
-            frame
-        };
-        let (w, h) = (frame.width(), frame.height());
-        let fmt = frame.format();
-        // A decoded frame normally always carries valid parameters, but
-        // never feed swscale anything else: with undetermined parameters
-        // libswscale aborts the process (assertion in swscale_internal.h).
-        if w == 0 || h == 0 || fmt == ffmpeg::format::Pixel::None {
-            log::warn!("dropping video frame with undetermined parameters");
-            continue;
-        }
-        let key = (fmt, w, h);
-        if *scaler_key != Some(key) {
-            match ffmpeg::software::scaling::context::Context::get(
-                fmt,
-                w,
-                h,
-                ffmpeg::format::Pixel::RGB24,
-                w,
-                h,
-                ffmpeg::software::scaling::flag::Flags::BILINEAR,
-            ) {
-                Ok(s) => {
-                    *scaler = Some(s);
-                    *scaler_key = Some(key);
-                }
-                Err(e) => {
-                    log::warn!("cannot create scaler for {fmt:?} {w}x{h}: {e:#}");
-                    continue;
-                }
-            }
-        }
-        if !*stream_info_sent {
-            let _ = tx.send(PlayerEvent::StreamInfo(StreamInfo {
-                width: w,
-                height: h,
-                fps,
-                has_audio,
-                decoder: if *hw_used { "VA-API".into() } else { "ソフトウェア".into() },
-            }));
-            *stream_info_sent = true;
-        }
-        let Some(scaler) = scaler.as_mut() else {
-            continue;
-        };
-        let mut rgb = ffmpeg::util::frame::Video::empty();
-        if scaler.run(frame, &mut rgb).is_err() {
-            continue;
-        }
-        let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-        let stride = rgb.stride(0);
-        let data = rgb.data(0);
-        let mut buf = Vec::with_capacity(w * h * 3);
-        for y in 0..h {
-            let start = y * stride;
-            buf.extend_from_slice(&data[start..start + w * 3]);
-        }
-        let pts = pts_seconds(raw_pts, video_tb, last_pts, 1.0 / fps.max(1.0));
-        stats.lock().unwrap().video_frames += 1;
-        // Never block on the video channel: this thread also decodes
-        // the audio, so a blocked video send stalls audio production,
-        // the cpal queue drains, the audio clock freezes, and the
-        // scheduler stops releasing frames — video and audio both
-        // stuttering in bursts (the wall-clock fallback only partly
-        // unblocks it, at ~3 fps). Dropping a frame here is invisible:
-        // the scheduler shows the newest due frame and drops older
-        // superseded ones anyway.
-        match tx.try_send(PlayerEvent::VideoFrame(VideoFrame {
-            width: w as u32,
-            height: h as u32,
-            rgb: buf,
-            pts,
-        })) {
-            Ok(()) => {}
-            Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                stats.lock().unwrap().dropped += 1;
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
-        }
-    }
-}
-
-fn drain_audio(
-    decoder: &mut ffmpeg::decoder::Audio,
-    resampler: &mut Option<ffmpeg::software::resampling::context::Context>,
-    audio_dead: &mut bool,
-    frame: &mut ffmpeg::util::frame::Audio,
-    audio_tx: &Sender<AudioChunk>,
-    stats: &Arc<Mutex<PlayerStats>>,
-    audio_rate: u32,
-    audio_channels: u16,
-    audio_tb: f64,
-    last_pts: &mut Option<f64>,
-) {
-    while decoder.receive_frame(frame).is_ok() {
-        if *audio_dead {
-            continue;
-        }
-        // PTS of this input frame (the resampler delay, <2 ms at 48 kHz,
-        // is ignored: the chunk's first sample is dated by its frame).
-        let frame_dur = frame.samples() as f64 / frame.rate().max(1) as f64;
-        let pts = pts_seconds(
-            frame.pts().or_else(|| frame.timestamp()),
-            audio_tb,
-            last_pts,
-            frame_dur,
-        );
-        if resampler.is_none() {
-            if frame.rate() == 0 || frame.format() == ffmpeg::format::Sample::None {
-                continue;
-            }
-            let dst_layout = if audio_channels == 1 {
-                ffmpeg::channel_layout::ChannelLayout::MONO
-            } else {
-                ffmpeg::channel_layout::ChannelLayout::STEREO
-            };
-            match ffmpeg::software::resampling::context::Context::get(
-                frame.format(),
-                frame.channel_layout(),
-                frame.rate(),
-                Sample::F32(SampleType::Packed),
-                dst_layout,
-                audio_rate,
-            ) {
-                Ok(rs) => *resampler = Some(rs),
-                Err(e) => {
-                    log::warn!("no audio resampler: {e:#}");
-                    *audio_dead = true;
-                    continue;
-                }
-            }
-        }
-        let Some(resampler) = resampler.as_mut() else {
-            continue;
-        };
-        let mut out = ffmpeg::util::frame::Audio::empty();
-        if resampler.run(frame, &mut out).is_err() {
-            continue;
-        }
-        let n = out.samples() as usize * out.channels() as usize;
-        if n == 0 {
-            continue;
-        }
-        let data = out.data(0);
-        let mut samples = Vec::with_capacity(n);
-        for i in 0..n {
-            let b = &data[i * 4..i * 4 + 4];
-            samples.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        }
-        stats.lock().unwrap().audio_frames += 1;
-        if audio_tx.send(AudioChunk { pts, samples }).is_err() {
-            return;
-        }
-    }
-}
-
-/// Encode one RGB24 frame as a PNG file (via the ffmpeg PNG encoder).
-pub fn save_png(rgb: &[u8], width: u32, height: u32, path: &str) -> Result<()> {
-    let codec = ffmpeg::encoder::find(ffmpeg::codec::Id::PNG).context("PNG encoder not found")?;
-    let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
-        .encoder()
-        .video()?;
-    encoder.set_width(width);
-    encoder.set_height(height);
-    encoder.set_format(ffmpeg::format::Pixel::RGB24);
-    encoder.set_time_base((1, 25));
-    let mut encoder = encoder.open().context("open PNG encoder")?;
-
-    let mut frame = ffmpeg::util::frame::Video::new(ffmpeg::format::Pixel::RGB24, width, height);
-    let stride = frame.stride(0);
-    {
-        let data = frame.data_mut(0);
-        for y in 0..height as usize {
-            let dst = &mut data[y * stride..y * stride + width as usize * 3];
-            dst.copy_from_slice(&rgb[y * width as usize * 3..(y + 1) * width as usize * 3]);
-        }
-    }
-    frame.set_pts(Some(0));
-    encoder.send_frame(&frame)?;
-    encoder.send_eof()?;
-    let mut packet = ffmpeg::Packet::empty();
-    while encoder.receive_packet(&mut packet).is_ok() {
-        if let Some(data) = packet.data() {
-            std::fs::write(path, data).with_context(|| format!("write {path}"))?;
-        }
-        break;
-    }
-    Ok(())
 }

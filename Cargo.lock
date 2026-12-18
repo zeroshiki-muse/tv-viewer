@@ -4951,17 +4951,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "tv-player"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arib",
+ "ffmpeg-next",
+ "log",
+]
+
+[[package]]
 name = "tv-viewer"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "arib",
  "cef",
  "cpal",
  "eframe",
  "env_logger",
- "ffmpeg-next",
  "libc",
+ "libloading 0.8.9",
  "log",
  "serde",
  "serde_json",

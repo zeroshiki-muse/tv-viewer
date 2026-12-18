@@ -269,6 +269,22 @@ impl ViewerApp {
 
     fn start_channel(&mut self, channel: &Channel) {
         self.stop_playback();
+        // 1seg needs both the receiver and the player library. Check
+        // upfront so a missing piece is reported clearly instead of
+        // starting the receiver (which would waste the tuner) or
+        // failing later with a cryptic error.
+        if !crate::player::player_available() {
+            self.status = "1segを利用できません（FFmpegが見つかりません）。Webチャンネルは利用できます。".to_string();
+            log::warn!(
+                "1seg unavailable: {}",
+                crate::player::player_unavailable_reason().unwrap_or_default()
+            );
+            return;
+        }
+        if !crate::receiver::rx1seg_available() {
+            self.status = "受信開始に失敗: rx1segが見つかりません。gr-isdbt-jpをインストールするか、ISDBT_RX1SEGを設定してください。Webチャンネルは利用できます。".to_string();
+            return;
+        }
         let mut receiver = Rx1segReceiver::new(self.config.clone());
         match receiver.start(channel) {
             Ok(()) => {
@@ -487,6 +503,10 @@ impl ViewerApp {
     }
 
     fn start_player(&mut self, receiver: Box<dyn Receiver>, channel: Channel) {
+        if !crate::player::player_available() {
+            self.status = "1seg/ファイル再生を利用できません（FFmpegが見つかりません）。Webチャンネルは利用できます。".to_string();
+            return;
+        }
         let Some(url) = receiver.ts_url() else {
             self.status = "TS入力がありません".to_string();
             return;
@@ -1290,6 +1310,11 @@ impl eframe::App for ViewerApp {
                 // controls in their own genre too).
                 if self.genre_filter == "総合" {
                     ui.label("地デジ:");
+                    if !crate::player::player_available() {
+                        ui.label("（FFmpegなしのため利用不可）");
+                    } else if !crate::receiver::rx1seg_available() {
+                        ui.label("（rx1segなしのため利用不可）");
+                    }
                     for ch in &channels {
                         let selected = current_id.as_deref() == Some(ch.id.as_str());
                         // Status symbol in front of the channel name:
