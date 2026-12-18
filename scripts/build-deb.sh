@@ -109,13 +109,16 @@ if [ "$lib_home_count" -gt 0 ]; then
     exit 1
 fi
 echo "   ok: no /home/... strings in tvjp / libtv_player.so"
-driver_home_count="$(strings "$CHROMEDRIVER" | grep -c "/home/" || true)"
+# NOTE: chromedriver legitimately contains the URL
+# https://www.quad9.net/home/privacy/ (a "/home/" substring that is
+# not a path), so check for the builder's $HOME instead of "/home/".
+driver_home_count="$(strings "$CHROMEDRIVER" | grep -c "$HOME" || true)"
 if [ "$driver_home_count" -gt 0 ]; then
-	echo "error: $CHROMEDRIVER still contains /home/... strings ($driver_home_count)" >&2
-	strings "$CHROMEDRIVER" | grep "/home/" | sort -u | head -5 >&2
+	echo "error: $CHROMEDRIVER still contains $HOME strings ($driver_home_count)" >&2
+	strings "$CHROMEDRIVER" | grep "$HOME" | sort -u | head -5 >&2
 	exit 1
 fi
-echo "   ok: no /home/... strings in chromedriver"
+echo "   ok: no $HOME strings in chromedriver"
 
 mkdir -p "$OUT"
 STAGE_TVJP="$OUT/stage-tvjp"
@@ -309,7 +312,11 @@ dpkg-deb --root-owner-group -b "$STAGE_TVJP" "$OUT/tvjp_${DEB_VERSION}_amd64.deb
 dpkg-deb --root-owner-group -b "$STAGE_DEBUG" "$OUT/tvjp-debug_${DEB_VERSION}_all.deb"
 
 echo "-- verify: no personal paths / hostname in staged text files"
-if grep -rIn "ubuntu-sub\|/home/muse\|/home/hatch" "$STAGE_TVJP" "$STAGE_DEBUG" --exclude="tvjp" --exclude="libtv_player.so" --exclude="tvjp-gui-debug" 2>/dev/null; then
+# NOTE: "/home/muse/" (trailing slash) on purpose: CHANGELOG.md
+# legitimately documents the remap work with the bare string
+# "/home/muse" (no trailing slash), and that history must not be
+# rewritten. A real leaked path always continues past the home dir.
+if grep -rIn "ubuntu-sub\|/home/muse/\|/home/hatch" "$STAGE_TVJP" "$STAGE_DEBUG" --exclude="tvjp" --exclude="libtv_player.so" --exclude="chromedriver" --exclude="tvjp-gui-debug" 2>/dev/null; then
     echo "error: personal paths found in staged files" >&2
     exit 1
 fi
