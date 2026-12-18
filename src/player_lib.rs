@@ -195,6 +195,7 @@ pub static CALLBACKS: TvPlayerCallbacks = TvPlayerCallbacks {
 
 /// A loaded player library. Holds the `Library` so the `.so` stays
 /// mapped, plus the resolved function pointers.
+#[derive(Debug)]
 pub struct PlayerLib {
     _lib: libloading::Library,
     pub start: unsafe extern "C" fn(

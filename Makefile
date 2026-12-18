@@ -67,8 +67,11 @@ CEF_FILES = libcef.so chrome-sandbox icudtl.dat resources.pak \
 
 all: build
 
+# NOTE: --workspace is required: the root is both a package and the
+# workspace root, so a plain `cargo build` would build only tv-viewer
+# and skip the tv-player cdylib.
 build:
-	$(CARGO) build --release
+	$(CARGO) build --workspace --release
 
 # Validate the .desktop file (skipped quietly if the tool is missing).
 check:
@@ -83,7 +86,7 @@ install: build check install-cef
 	@if [ -f target/release/libtv_player.so ]; then \
 		install -Dm755 target/release/libtv_player.so $(LIBDIR)/libtv_player.so; \
 	else \
-		echo "error: libtv_player.so not built (cargo build --release should build it)"; \
+		echo "error: libtv_player.so not built (cargo build --workspace --release should build it)"; \
 		exit 1; \
 	fi
 	install -Dm644 $(BIN).desktop $(APPDIR)/$(BIN).desktop
