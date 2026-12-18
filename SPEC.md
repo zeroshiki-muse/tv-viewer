@@ -139,11 +139,18 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
 - ビルド: ubuntu-sub 上で `cargo build --workspace --release`。
   非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
   `export PATH="$HOME/.cargo/bin:$PATH"` する。バイナリは
-  `RUSTFLAGS="--remap-path-prefix=$HOME=/build"` でビルドし、埋め込まれる
-  パスから個人パス (`/home/muse/...`) を除く。依存クレートのパニック位置
-  文字列が cargo registry の絶対パスを含むため、通常ビルドではバイナリに
-  1000 件超の `/home/muse` 文字列が入る。スクリプトはビルド後に
-  `strings` で確認し、残っていれば失敗させる。
+  `RUSTFLAGS="--remap-path-prefix=$HOME=/build"` と
+  `CFLAGS`/`CXXFLAGS` の `-ffile-prefix-map`/`-fdebug-prefix-map`/
+  `-fmacro-prefix-map` でビルドし、埋め込まれるパスから個人パス
+  (`/home/muse/...`) を除く。依存クレートのパニック位置文字列が
+  cargo registry の絶対パスを含むため、通常ビルドではバイナリに
+  1000 件超の `/home/muse` 文字列が入る。RUSTFLAGS だけでは
+  aws-lc-sys が C ソースパス (`__FILE__`) を .rodata に埋め込むため
+  103 件残る (strip しても消えない)。スクリプトはビルド後に
+  `strings` で件数を確認し、残っていれば失敗させる (件数判定に
+  すること。`set -o pipefail` 下で `grep -q` を使うと、最初の一致で
+  終了した grep のせいで strings が SIGPIPE で死に、パイプラインが
+  非ゼロとなって誤って通過してしまう)。
 - `tvjp` の内容:
   - `/usr/bin/tvjp` (バイナリ)、`/usr/bin/tv-viewer` (tvjp へのシンボリックリンク)
   - `/usr/lib/tvjp/libtv_player.so`
