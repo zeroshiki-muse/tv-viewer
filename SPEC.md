@@ -138,15 +138,15 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
   を付けたもの (0.2.0-2)。スクリプトが Cargo.toml から読む。
   -1 から -2 への上げは chromedriver の同梱 (2026-12-19 の問題1の修正)。
   アプリ本体のバージョンは 0.2.0 のまま。
-- ビルド: ubuntu-sub 上で `cargo build --workspace --release`。
+- ビルド: ビルドマシン上で `cargo build --workspace --release`。
   非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
   `export PATH="$HOME/.cargo/bin:$PATH"` する。バイナリは
   `RUSTFLAGS="--remap-path-prefix=$HOME=/build"` と
   `CFLAGS`/`CXXFLAGS` の `-ffile-prefix-map`/`-fdebug-prefix-map`/
   `-fmacro-prefix-map` でビルドし、埋め込まれるパスから個人パス
-  (`/home/muse/...`) を除く。依存クレートのパニック位置文字列が
+  (`$HOME/...`) を除く。依存クレートのパニック位置文字列が
   cargo registry の絶対パスを含むため、通常ビルドではバイナリに
-  1000 件超の `/home/muse` 文字列が入る。RUSTFLAGS だけでは
+  1000 件超の `$HOME` 配下のパス文字列が入る。RUSTFLAGS だけでは
   aws-lc-sys が C ソースパス (`__FILE__`) を .rodata に埋め込むため
   103 件残る (strip しても消えない)。スクリプトはビルド後に
   `strings` で件数を確認し、残っていれば失敗させる (件数判定に
@@ -180,8 +180,8 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
 - 検証: `dpkg-deb --info` / `--contents` で control とファイル配置を確認し、
   `dpkg-deb -x` で展開して `tvjp --diagnostics` のスモークテストを行う。
   lintian は検証環境に未インストールのため実行していない。
-  `sudo dpkg -i` での実インストールテストはできない (muse にパスワードなし
-  sudo がないため)。実インストールテストは Kimura の仕事。
+  `sudo dpkg -i` での実インストールテストはできない (パスワードなし
+  sudo がないため)。実インストールテストは実機での確認が必要。
 - channels.toml のシステム既定パス: 探索順は `--channels` 引数 →
   `./channels.toml` → `~/tvjp/channels.toml` (旧名も) →
   `/usr/share/tvjp/channels.toml` → 実行ファイルの隣。
@@ -623,8 +623,8 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   (テスト環境に入力注入の手段がないため。キーマップ送信とキーコード
   変換は単体テストで確認済み)。weston-screenshooter は headless /
   wayland バックエンドのどちらでも撮影できなかったため (前者は幅 0
-  の assertion、後者は unauthorized)、Wayland 側の目視確認は実機
-  デスクトップで Kimura に確認してもらう必要がある。なお、タイルの
+  の assertion、後者は unauthorized)、Wayland 側の目視確認は実機デスクトップで
+  行う必要がある。なお、タイルの
   映像はスクリーンショットではなくフレームシリアルと再生フラグで
   確認している (egui への描画は CEF と同じテクスチャ経路)。
 - **Servo バックエンドは実装済みだが非採用**。`src/servo.rs` に実装が
@@ -826,8 +826,8 @@ DRM やコーデックの問題を解決するものではなく、モバイル�
 
 ## Wayland マルチディスプレイでの表示 (問題3の調査、2026-12-19)
 
-- Kimura の指摘は推測 (「かもしれない？ (別の条件かも)」)。原因の特定が目的で、修正は必須ではない。結論: **原因は特定できず、再現もしなかった。コード上に透明になる設定はなく、ネストした Wayland コンポジタでの 2 出力テストでもウィンドウは両出力で不透明だった。コードの修正はなし。**
-- 前提の確認: Kimura の実セッション (muse、Wayland GNOME、Display=:1) のディスプレイは 2026-12-19 時点で **1 台のみ** (VGA-1、DELL U2211H、1920x1080@60、scale 1.0。org.gnome.Mutter.DisplayConfig.GetCurrentState で確認)。マルチディスプレイの条件自体が現在の実機には存在しない。別のマシンで見たのか、推測かは未確認。
+- マルチディスプレイで透明になるという報告は推測 (「かもしれない？ (別の条件かも)」)。原因の特定が目的で、修正は必須ではない。結論: **原因は特定できず、再現もしなかった。コード上に透明になる設定はなく、ネストした Wayland コンポジタでの 2 出力テストでもウィンドウは両出力で不透明だった。コードの修正はなし。**
+- 前提の確認: 実機のセッション (Wayland GNOME) のディスプレイは 2026-12-19 時点で **1 台のみ** (単一ディスプレイ、1920x1080@60、scale 1.0。org.gnome.Mutter.DisplayConfig.GetCurrentState で確認)。マルチディスプレイの条件自体が現在の実機には存在しない。別のマシンで見たのか、推測かは未確認。
 - コード調査 (eframe 0.38.0 / egui 0.38.0 / winit 0.30.13):
   - src/main.rs の NativeOptions は ViewportBuilder::default().with_inner_size([960.0, 640.0]).with_title(...) のみで、with_transparent を指定していない (既定は不透明)。clear_color のオーバーライドも、set_visuals による半透明テーマも、副ビューポート (show_viewport) もない。CentralPanel がウィンドウ全体を不透明色で塗る。
   - eframe の App::clear_color の既定値は Color32::from_rgba_unmultiplied(12, 12, 12, 180) (alpha 180) だが、これは transparent(true) のときだけ意味がある。transparent が false の場合、egui-wgpu の Painter はサーフェスの alpha モードに CompositeAlphaMode::Auto (実質 Opaque) を選ぶため、クリア色の alpha はコンポジタに無視される。将来 transparent(true) を付ける場合はこの既定値がそのまま透けるので、そのときは clear_color を不透明にオーバーライドすること。
@@ -837,7 +837,7 @@ DRM やコーデックの問題を解決するものではなく、モバイル�
   - 出力 1 (scale 1) で起動: ウィンドウは 962 px 幅 (960 + 枠) で不透明に描画。同様に緑は ● のみ。
   - 出力 2 → 出力 1 へのドラッグ移動後も不透明 (ウィンドウ下の影の部分に背景緑が暗くなって見えるのはコンポジタの影で、ウィンドウの透過ではない)。
   - 制限: weston の X11 バックエンドでは 2 つの出力ウィンドウが (0,0) で重なり、ドラッグ中のポインタが出力境界 (x=1279) で止まるため、出力 1 → 出力 2 へのライブ移動のスクリーンショット確認はできていない (逆方向は確認済み)。Mutter 実機でのマルチディスプレイ確認も未実施 (実機が単一ディスプレイのため)。
-- 残る疑問点: Kimura が透明に見えたのはどの環境か (実機は単一ディスプレイのため、別のマシンか、Chrome ウィンドウ側か、あるいはウィンドウが描画されない瞬間を「透明」と見たか)。再現条件が分かれば改めて調査する。
+- 残る疑問点: 透明に見えたのはどの環境か (実機は単一ディスプレイのため、別のマシンか、Chrome ウィンドウ側か、あるいはウィンドウが描画されない瞬間を「透明」と見たか)。再現条件が分かれば改めて調査する。
 
 ## gr-isdbt 統合 (2026-12-15 に C++ スタンドアロンへ切り替え済み)
 
@@ -937,13 +937,13 @@ Xvfb 下で「クリックが約 22px 下にずれる」とされていた件の
   "paths": {
     "chrome": "/opt/google/chrome/chrome",
     "chrome_kind": "chrome", "chrome_version": "159.0.8154.107",
-    "chromedriver": "/home/muse/.local/bin/chromedriver",
-    "player_lib": "/home/muse/.local/lib/tvjp/libtv_player.so",
+    "chromedriver": "/home/<user>/.local/bin/chromedriver",
+    "player_lib": "/home/<user>/.local/lib/tvjp/libtv_player.so",
     "player_lib_error": null,
-    "chrome_profile": "/home/muse/.cache/tv-viewer/chrome",
+    "chrome_profile": "/home/<user>/.cache/tv-viewer/chrome",
     "rx1seg": "/usr/bin/rx1seg",
-    "channels_toml": "/home/muse/.local/bin/channels.toml",
-    "cache_dir": "/home/muse/.cache/tvjp", "debug_state": null
+    "channels_toml": "/home/<user>/.local/bin/channels.toml",
+    "cache_dir": "/home/<user>/.cache/tvjp", "debug_state": null
   },
   "backends": {"selenium_chrome": true, "ffmpeg_player_lib": true,
                "rx1seg": true, "cef": false, "servo": false},
