@@ -42,6 +42,33 @@ pub static APP_START: std::sync::LazyLock<std::time::Instant> =
     std::sync::LazyLock::new(std::time::Instant::now);
 use std::time::{Duration, Instant};
 
+/// Set by the SIGTERM / SIGINT / SIGHUP handler: a graceful
+/// shutdown was requested (session manager, terminal close).
+/// The GUI notices it on the next frame and closes the viewport,
+/// so Drop runs and the Chrome tv-viewer opened is terminated
+/// instead of orphaned. Plain SIGKILL cannot be caught; nothing
+/// can be done for it.
+pub static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Has a termination signal asked for a graceful shutdown?
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+extern "C" fn on_term_signal(_sig: libc::c_int) {
+    // Async-signal-safe: only an atomic store.
+    SHUTDOWN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn install_term_handlers() {
+    unsafe {
+        libc::signal(libc::SIGTERM, on_term_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_term_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, on_term_signal as *const () as libc::sighandler_t);
+    }
+}
+
 use config::Config;
 use player::{HwAccel, Player, PlayerEvent};
 use receiver::{Rx1segReceiver, Receiver};
@@ -53,6 +80,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     env_logger::init();
+    install_term_handlers();
     let args: Vec<String> = std::env::args().collect();
     let mut play_file: Option<String> = None;
     let mut png_out: Option<String> = None;

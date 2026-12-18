@@ -1046,6 +1046,13 @@ impl Drop for ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A termination signal (SIGTERM/SIGINT/SIGHUP) asked for a
+        // graceful exit: close the viewport so Drop runs and the
+        // Chrome tv-viewer opened is terminated instead of
+        // orphaned. (SIGKILL cannot be caught.)
+        if crate::shutdown_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // Diagnostic: track repaint cadence and playback progress.
         let now = Instant::now();
         if let Some(last) = self.stat_last_logic {

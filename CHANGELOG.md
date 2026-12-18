@@ -1,5 +1,53 @@
 # CHANGELOG — tv-viewer 開発の経緯
 
+## 孤児プロセス問題の修正 (2026-12-18)
+
+- 症状: tv-viewer を終了しても、tv-viewer が起動した chromedriver と
+  Chrome が孤児として残ることがあった (2026-12-15 18:08 JST に
+  chromedriver PID 465654 + Chrome PID 465663 (abema-anime 表示) が
+  残存。その後の作業でも孤児 chromedriver が数回残った)。
+- 原因 (2026-12-18 の再現で確認): (a) chromedriver の終了
+  (`child.kill()`) は chromedriver 自体しか終了せず、chromedriver が
+  起動した Chrome とその子プロセスは残る。(b) セッション終了
+  (`quit()`) は応答のないドライバに対して無期限に止まることがある:
+  thirtyfour 0.38.3 の `SessionHandle::quit()` はタイムアウトで
+  WebDriver がドロップされると、Drop の SyncDrop フォールバックが
+  DELETE /session を新しいランタイムで再発行し、タイムアウトなしで
+  join するため、止まった chromedriver に対して tv-viewer が 2 分以上
+  終了しなかった (chromedriver を SIGSTOP してウィンドウを閉じた再現
+  で確認。SIGCONT すると終了し、chromedriver は kill されたが Chrome
+  本体は孤児として残った)。
+- 修正 (src/chrome.rs、src/main.rs、src/app.rs、Cargo.toml に libc 追加):
+  (1) chromedriver を専用のプロセスグループのリーダーとして起動
+  (`.process_group(0)`; chromedriver の PID がグループ ID になる)。
+  (2) 終了時は `quit()` を分離タスクで実行し 10 秒で打ち切ってから、
+  プロセスグループ全体に SIGTERM (2 秒猶予後に SIGKILL) を送り、さら
+  に子孫プロセスの掃引を行う (`kill_chrome_tree`)。分離が必須なのは、
+  直接 await した `quit()` のタイムアウトではドロップ時に上記の
+  SyncDrop フォールバックが走って止まるため。(3) セッション再起動
+  (UA 変更) 時は、chromedriver は生かしたまま旧セッションの子孫だけ
+  を終了する (`kill_descendants`)。(4) SIGTERM/SIGINT/SIGHUP では
+  フラグを立て、GUI の次フレームでビューポートを閉じて通常の終了処理
+  (Drop) に進む。対象の特定は PID とプロセスツリー/プロセスグループ
+  のみで行い、ユーザーが自分で開いた Chrome (別グループ・別ツリー)
+  には決して手を出さない。
+- 検証 (Xvfb :98、新バイナリ): cargo test 39 passed (既存 37 + 新規
+  2: プロセスグループ終了がツリー全体を終了すること、子孫列挙が推移
+  的に子を集めること)、録画 ch27 TS ヘッドレス復号 424 フレーム、
+  DRM 軽量化テスト PASS (105.88 秒)。GUI: NHK ONE → Rチャンネル
+  (UA 変更によるセッション再起動) で旧 Chrome 終了・chromedriver 再
+  利用・新 Chrome は同一グループ、Web → 1seg (ch27) で chromedriver
+  + Chrome 全滅・1seg 15.0fps 再生、1seg → NHK ONE で新 chromedriver
+  + Chrome 起動、通常終了は約 5 秒で chromedriver/Chrome の残存なし。
+  別プロファイルで起動したユーザー Chrome は全ての操作の後も生存。
+  chromedriver を SIGSTOP した状態でウィンドウを閉じた場合も約 14 秒
+  で終了し、残存なし (修正前は 2 分以上終了しなかった)。
+- 既知の残存問題: ウィンドウを閉じるときに winit が破棄済みの親ウィ
+  ンドウを参照して panic することがある (`TranslateCoordinates` の
+  BadWindow)。Drop 経由で終了処理は進み、プロセスは終了する (終了
+  コード 101)。SIGKILL では終了処理が走らないため、その場合の孤児は
+  手動での終了が必要。
+
 ## Web チャンネル切り替え時の Chrome ウィンドウ隠れ修正 (2026-12-18)
 
 - 症状 (前回見つかった未修正の問題): Web チャンネルを切り替えると、

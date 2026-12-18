@@ -59,6 +59,7 @@
 
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -1709,6 +1710,146 @@ async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
 }
 
 
+/// Is `pid` alive (exists and is not a zombie)? A zombie still
+/// has a /proc entry until its parent reaps it, so the state
+/// field is checked too.
+fn process_alive(pid: u32) -> bool {
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = text.rsplit_once(')') else {
+        return false;
+    };
+    // First field after comm is the state (field 3); 'Z' is zombie.
+    !matches!(rest.split_whitespace().next(), Some("Z"))
+}
+
+/// All descendant PIDs of `root` (transitive closure over
+/// /proc/<pid>/task/*/children). Only processes forked from our
+/// own chromedriver are ever in this set, so a Chrome the user
+/// opened themselves is never touched.
+fn descendant_pids(root: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut queue = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(root);
+    while let Some(pid) = queue.pop() {
+        for child in xwin::child_pids(pid) {
+            if seen.insert(child) {
+                out.push(child);
+                queue.push(child);
+            }
+        }
+    }
+    out
+}
+
+/// Survivors of `pids` after `timeout` (checked every 50 ms).
+fn wait_until_gone(pids: &[u32], timeout: Duration) -> Vec<u32> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let left: Vec<u32> = pids.iter().copied().filter(|p| process_alive(*p)).collect();
+        if left.is_empty() || std::time::Instant::now() >= deadline {
+            return left;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// SIGTERM the descendants of `root`, then SIGKILL the
+/// survivors after a grace period. Chromedriver itself is not
+/// signalled (it must stay alive on a session restart).
+fn kill_descendants(root: u32) {
+    let desc = descendant_pids(root);
+    if desc.is_empty() {
+        return;
+    }
+    log::info!(
+        "chrome: killing {} descendant process(es) of chromedriver {root}",
+        desc.len()
+    );
+    for pid in &desc {
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    let left = wait_until_gone(&desc, Duration::from_secs(2));
+    if left.is_empty() {
+        return;
+    }
+    log::info!("chrome: {} descendant(s) still alive; SIGKILL", left.len());
+    for pid in &left {
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    let left = wait_until_gone(&left, Duration::from_secs(2));
+    if !left.is_empty() {
+        log::warn!("chrome: descendant processes still alive after SIGKILL: {left:?}");
+    }
+}
+
+/// Is any member of process group `pgid` still alive?
+fn group_alive(pgid: u32) -> bool {
+    // kill(-pgid, 0) only tests existence; ESRCH means the
+    // group is empty. (A negative pid addresses the group.)
+    unsafe { libc::kill(-(pgid as libc::pid_t), 0) == 0 }
+}
+
+/// Wait until process group `pgid` is empty (up to `timeout`).
+fn wait_until_group_gone(pgid: u32, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while group_alive(pgid) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// SIGTERM a whole process group, then SIGKILL the survivors
+/// after a grace period. `pgid` is chromedriver's PID: it is
+/// spawned as a group leader, so its PID is the group id.
+fn kill_process_group(pgid: u32) {
+    unsafe {
+        if libc::kill(-(pgid as libc::pid_t), libc::SIGTERM) != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ESRCH) {
+                log::warn!("chrome: SIGTERM to process group {pgid} failed: {e}");
+                return;
+            }
+            // ESRCH: the group is already gone.
+            return;
+        }
+    }
+    if wait_until_group_gone(pgid, Duration::from_secs(2)) {
+        log::info!("chrome: process group {pgid} exited on SIGTERM");
+        return;
+    }
+    unsafe {
+        libc::kill(-(pgid as libc::pid_t), libc::SIGKILL);
+    }
+    if wait_until_group_gone(pgid, Duration::from_secs(2)) {
+        log::info!("chrome: process group {pgid} exited on SIGKILL");
+    } else {
+        log::warn!("chrome: process group {pgid} still alive after SIGKILL");
+    }
+}
+
+/// End everything tv-viewer started for Chrome: the whole
+/// chromedriver process group (chromedriver + the Chrome
+/// browser and all its subprocesses), then a descendant sweep
+/// for any process that escaped the group (e.g. by
+/// double-forking). Only our own group/tree is signalled — a
+/// Chrome the user opened themselves lives in a different
+/// process group and a different process tree, so it is never
+/// touched.
+fn kill_chrome_tree(cd_pid: u32) {
+    kill_process_group(cd_pid);
+    kill_descendants(cd_pid);
+}
+
 fn driver_thread(
     rx: Receiver<ChromeCmd>,
     state: Arc<Mutex<ChromeState>>,
@@ -1726,6 +1867,12 @@ fn driver_thread(
         }
     };
     rt.block_on(run_driver(rx, state, profile_dir, headless));
+    // Do not let dropping the runtime wait for spawned work:
+    // dropping it blocks for spawned blocking tasks, and a task
+    // stuck on an unresponsive driver would stall this thread.
+    // The browser is already ended by the group kill above, so
+    // nothing here needs to wait for the tasks.
+    rt.shutdown_background();
 }
 
 /// X11 window-follow state, owned by the driver thread.
@@ -2007,8 +2154,13 @@ async fn run_driver(
         return;
     }
     let err_file = std::fs::File::create(&log_path).ok();
+    // Own process group (chromedriver becomes its leader, so its
+    // PID is the group id): the shutdown group kill then ends
+    // chromedriver + the Chrome it started, and only them — a
+    // Chrome the user opened themselves lives in another group.
     let mut child: Child = match Command::new(&chromedriver)
         .arg(format!("--port={port}"))
+        .process_group(0)
         .stdout(Stdio::null())
         .stderr(match err_file {
             Some(f) => Stdio::from(f),
@@ -2050,11 +2202,38 @@ async fn run_driver(
     let mut last_tick = std::time::Instant::now();
 
     // Cleanup helper: quit the session (bounded), then kill chromedriver.
+    //
+    // quit() runs on a detached task and is awaited at most 10 s.
+    // The detach matters: awaiting quit() directly with a timeout
+    // would drop the WebDriver on timeout, and dropping a WebDriver
+    // whose quit never completed runs thirtyfour's SyncDrop
+    // fallback, which re-issues the DELETE /session on a fresh
+    // runtime and joins it with no timeout — it blocks forever on
+    // an unresponsive driver and tv-viewer never exits (seen when
+    // chromedriver was stopped: the app hung for minutes until the
+    // driver was resumed). A detached task cannot block this
+    // thread; the runtime is shut down in the background afterwards
+    // (see driver_thread), which drops the task.
     async fn shutdown_session(session: &mut Option<WebDriver>) {
         if let Some(d) = session.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(10), d.quit()).await;
+            let handle = tokio::spawn(async move { d.quit().await });
+            match tokio::time::timeout(Duration::from_secs(10), handle).await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(e))) => {
+                    log::warn!("chrome: session quit failed: {e}");
+                }
+                Ok(Err(e)) => {
+                    log::warn!("chrome: session quit task failed: {e}");
+                }
+                Err(_) => {
+                    log::warn!(
+                        "chrome: session quit timed out (driver unresponsive); leaving the task detached"
+                    );
+                }
+            }
         }
     }
+
 
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -2068,6 +2247,13 @@ async fn run_driver(
                 // A UA change needs a new session (UA is a launch arg).
                 if session.is_some() && session_ua != user_agent {
                     shutdown_session(&mut session).await;
+                    // If quit() did not end the old browser (driver
+                    // unresponsive), its Chrome processes would
+                    // linger and pile up behind the new session:
+                    // kill the dead session's descendants now.
+                    // (Chromedriver itself stays alive: only its
+                    // children are signalled, never the group.)
+                    kill_descendants(child.id());
                     // The old Chrome window is gone with the session.
                     win.forget_window(&state);
                 }
@@ -2259,6 +2445,11 @@ async fn run_driver(
         }
     }
     shutdown_session(&mut session).await;
+    // quit() alone does not end Chrome when the driver is
+    // unresponsive, and killing chromedriver does not end its
+    // children: end the whole process group, then sweep for
+    // stragglers. Only our own group/tree is signalled.
+    kill_chrome_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
     state.lock().unwrap().running = false;
@@ -3066,5 +3257,56 @@ mod tests {
 
         backend.close();
         let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// The chromedriver process-group kill must end the whole
+    /// tree (a shell and the sleep it forked), not just the
+    /// group leader — this is what ends the Chrome tv-viewer
+    /// opened (chromedriver + browser + renderers) without
+    /// touching a Chrome the user opened themselves (which
+    /// lives in a different process group).
+    #[test]
+    fn kill_process_group_kills_whole_tree() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 30 & wait")
+            .process_group(0)
+            .spawn()
+            .expect("spawn sh for group-kill test");
+        let pid = child.id();
+        // Give sh a moment to fork the sleep.
+        std::thread::sleep(Duration::from_millis(300));
+        let desc = descendant_pids(pid);
+        assert!(!desc.is_empty(), "sh should have forked a sleep child");
+        kill_process_group(pid);
+        assert!(!process_alive(pid), "group leader should be gone after group kill");
+        for d in &desc {
+            assert!(
+                !process_alive(*d),
+                "descendant {d} should be gone after group kill"
+            );
+        }
+        let _ = child.wait();
+    }
+
+    /// Descendant enumeration must see the transitive children
+    /// (sh -> sleep), so the sweep after a session restart finds
+    /// the dead session's Chrome processes.
+    #[test]
+    fn descendant_pids_collects_transitive_children() {
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 30 & wait")
+            .spawn()
+            .expect("spawn sh for descendant test");
+        let pid = child.id();
+        std::thread::sleep(Duration::from_millis(300));
+        let desc = descendant_pids(pid);
+        assert!(!desc.is_empty(), "sh should have forked a sleep child");
+        // Clean up: the sleep would otherwise linger 30 s.
+        kill_descendants(pid);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

@@ -4961,6 +4961,7 @@ dependencies = [
  "eframe",
  "env_logger",
  "ffmpeg-next",
+ "libc",
  "log",
  "serde",
  "serde_json",
