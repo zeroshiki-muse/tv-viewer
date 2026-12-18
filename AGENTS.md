@@ -1,0 +1,92 @@
+# AGENTS.md — TVJP リポジトリの運用マニュアル
+
+このファイルは、このリポジトリで作業するエージェント (AI) が読むための
+運用マニュアルである。中心は **リポジトリ内の各 `*.md` ファイルの役割分担**。
+作業内容そのもの (個別の機能追加や修正) は各ファイルの主題ではない。
+
+## 各 `*.md` ファイルの役割
+
+| ファイル | 役割 | 読む人 |
+|---|---|---|
+| `README.md` | エンドユーザー向けの簡易な説明。TVJP とは何か、必要なもの、インストール方法、使い方 (チャンネルの選び方、ジャンル、ワンセグ視聴、Web チャンネル視聴、チャンネル更新ボタン)、トラブルシューティングの要点。開発者向けの詳細は含まない | ユーザー |
+| `SPEC.md` | 開発者向けの詳細仕様書。アーキテクチャ、API、テスト方法、設計判断、検証記録など、README.md の元になる詳細版。README.md に書けないことはここに書く | 開発者・エージェント |
+| `CHANGELOG.md` | 変更履歴。新しい順。過去の記述は書き換えない (歴史記録のため)。新しい変更は先頭に節を追加する | 開発者・エージェント |
+| `NOTICE.md` | ライセンス通知。Rust ソース・テストスクリプト・設定ファイル・ドキュメントは CC0、`scripts/rx1seg_live.py` のみ GPL-3.0-or-later。実行時に起動する `rx1seg` (gr-isdbt-jp、GPL) と `servoshell` (Servo、MPL-2.0) は別プログラムで、このリポジトリのソースではない | ユーザー・開発者 |
+| `AGENTS.md` | このファイル。エージェント向け運用マニュアル。各 `*.md` の役割分担、プロジェクト概要、ビルド・テスト・インストール方法、やってはいけないこと | エージェント |
+
+役割の使い分けの原則:
+
+- ユーザーに見せたいことだけを `README.md` に書く。開発者向けの詳細
+  (アーキテクチャ、API、テスト方法、設計判断) は `SPEC.md` にだけ書く。
+- `README.md` から `SPEC.md` へのリンクを入れる。`README.md` に詳細を
+  書き足さない (詳細が必要になったら `SPEC.md` に書き、README.md には
+  リンクだけを残す)。
+- `SPEC.md` は `README.md` の全文を移したものが起点。数値 (チャンネル数
+  など) は変わるため、更新時は `channels.toml` の現状と照合して直す。
+- `CHANGELOG.md` は新しい順に節を追加するだけ。過去の節の文言・数値は
+  書き換えない。誤りが見つかった場合は新しい節で訂正する。
+- 表記は「ワンセグ」を使う (技術名 `rx1seg` / `libtv_player.so` などは除く)。
+
+## プロジェクト概要
+
+- TVJP (Television Viewer for Japanese Programs): Rust 製 (eframe + egui 0.38)
+  の日本のテレビ視聴アプリ。ワンセグ (地デジ) と Web チャンネル (TVer /
+  ABEMA / NHK ONE / Rチャンネル / YouTube Live など) を 1 つのウィンドウで見る。
+- ワークスペース構成: ルートが `tvjp` パッケージ、メンバーの `player/`
+  が `tv-player` (cdylib `libtv_player.so`)。素の `cargo build` は tvjp
+  だけをビルドし、`.so` はビルドされない。Makefile の build は
+  `cargo build --workspace --release`。
+- ワンセグ再生部は動的に読み込む `libtv_player.so` (FFmpeg 依存の TS 分離・
+  H.264/AAC 復号など) に分離されている。メインバイナリは libav* を直接
+  リンクしない。FFmpeg / `rx1seg` がなくてもアプリは起動し、Web チャンネル
+  は視聴できる。
+- ワンセグ受信は gr-isdbt-jp の `rx1seg` (別リポジトリの C++ プログラム)
+  を起動して行う。`ISDBT_RX1SEG` → PATH → 実行ファイル相対 → カレント相対
+  の順に探す。
+- Web チャンネルは selenium-chrome (実 Chrome を別ウィンドウで起動)。
+  Chrome は `/opt/google/chrome/chrome`、chromedriver は
+  `~/.local/bin/chromedriver`。Chrome がない環境では chromium-browser
+  にフォールバックする (Widevine がないため DRM は再生できない)。
+- CEF / Servo は Cargo feature (`cef` / `servo`) で opt-in。既定ビルド
+  (`default = []`) には含まれない。`backend = "cef"` / `"servo"` を
+  CEF/Servo なしビルドで選ぶとステータス行に無効化メッセージが出る。
+- コマンド名は `tvjp` (`make install` は互換性のため旧名 `tv-viewer` を
+  `tvjp` へのシンボリックリンクとして残す)。環境変数は `TVJP_*`
+  (旧 `TV_VIEWER_*` もフォールバックとして読む)。プロファイル/キャッシュ
+  パスは `~/.cache/tvjp/chrome` など (旧パスが存在し新パスがない場合は
+  旧パスを使い続けるため、NHK ONE のログイン Cookie は引き継がれる)。
+- ジャンルは 11 個 (総合、ニュース、スポーツ、情報、ドラマ、音楽、アニメ、
+  教養、趣味、VTuber、年齢制限)。ジャンル判定ルールは
+  `src/refresh.rs` の `genre_name` にあり、テストは同ファイルの
+  `genre_name_rules`。ルールを変えるときはテストも一緒に変える。
+- チャンネル更新は GUI の「チャンネル更新」ボタン (ヘッドレス Selenium)
+  が ABEMA / Rチャンネル / YouTube Live ニュースなどを再取得し、
+  `channels.toml` の自動更新セクション (`# BEGIN <名前>` 〜
+  `# END <名前>` の間) を書き換える。マーカー行そのものは行頭でしか
+  一致しない (`src/refresh.rs` の `find_marker_line`。散文コメント内の
+  マーカー文字列に誤って一致したことがあるため)。
+
+## ビルド・テスト・インストール
+
+- ビルド: `cargo build --workspace --release`
+- テスト: `cargo test --workspace --release`
+- インストール: `make install` (既定 PREFIX は `~/.local`。インストール済み
+  `channels.toml` は保持される。`make install FEATURES=cef` で CEF ランタイム
+  も入る)
+- 1seg 回帰テスト: 録画 ch27 TS のヘッドレス復号が 424 フレームであること。
+- DRM テスト: 既定は代表 5 チャンネルの軽量化テスト
+  (`TVJP_FULL_DRM_TEST=1` で全チャンネル)。
+- GUI テストは Xvfb 下で行う。テストは各サービスごとに 1 チャンネルだけ
+  選ぶ (全チャンネルをテストしない)。
+
+## やってはいけないこと
+
+- force push は禁止。main に直接コミットして push する (作業が完了するまで
+  未コミットで残さない。各項目が完了したら速やかにコミットする)。
+- 公開リポジトリのため、個人名・ホスト名・個人パスを入れないこと。
+- 推測で書かないこと。確認した事実だけを書く。URL やセレクタを推測で
+  作らないこと。確認できなかったものは、その旨を報告に書くこと。
+- `CHANGELOG.md` の過去の記述は書き換えないこと。
+- `~/tv-viewer-genre` は残しておくこと (削除しないこと)。
+  isdbt-viewer には何もしないこと。
+- Wayland 対応・ドングル購入・マルチビューは範囲外。

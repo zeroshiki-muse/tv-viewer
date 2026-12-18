@@ -1,5 +1,16 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## ABEMA BOATRACE のスポーツ移動 / README・SPEC 分離 / AGENTS.md (2026-12-19)
+
+- ABEMA の BOATRACE チャンネルをスポーツジャンルに移動: `src/refresh.rs` の `genre_name` で「BOATRACE」「ボートレース」を含むチャンネルをスポーツに判定。単体テスト `genre_name_rules` に 2 件追加。`channels.toml` を「チャンネル更新」で再生成し、boatrace が `genre = "スポーツ"` になったことを確認。
+- チャンネル更新のバグ修正 (2026-12-19 に発見、既存の不具合): `replace_section` が `# BEGIN <名前>` を `text.find` で探していたため、散文コメント内のマーカー文字列 (`#?channel= IDs (see # BEGIN RCHANNEL-TV below). ...`) に一致し、ヘッダコメントと `# BEGIN RCHANNEL-TV` 行そのものを削除していた。行頭でのみ一致する `find_marker_line` を追加し、回帰テスト `replace_section_ignores_marker_in_prose` を追加。削除されたヘッダコメントとマーカー行は git HEAD から復旧した。修正の過程で残っていた `let e = b + e;` (相対インデックス前提の名残で、絶対インデックスを返す新関数と組み合わせると END マーカーをずらす) を除去した。
+- 再生成による `channels.toml` の変化: ABEMA 59ch → 61ch (麻雀2、MOTOR SPORT を追加)。MOTOR SPORT はジャンル判定が「SPORT」ではなく「SPORTS」に一致するため総合のまま (範囲外として変更していない)。YouTube Live ニュース 12ch → 8ch (時間帯による編成の変化)。全体 `[[web]]` 145 → 143。
+- `README.md` を `SPEC.md` に移動し、新しい `README.md` はエンドユーザー向けの簡易なものにした: 旧 `README.md` (690 行) の全文を `SPEC.md` として保存し、古い数値を修正 (YouTube ニュース 2026-12-18 は 12ch、全体 143 エントリ、ABEMA 61ch、スポーツに BOATRACE/ボートレースを追加)。新しい `README.md` (195 行) は TVJP とは何か、必要なもの、インストール方法、使い方、トラブルシューティングの要点に絞り、開発者向けの詳細は `SPEC.md` へのリンクに委ねた。ワンセグ表記を維持。
+- リポジトリのルートに `AGENTS.md` を追加: 各 `*.md` ファイルの役割分担 (`README.md` = エンドユーザー向け簡易説明、`SPEC.md` = 開発者向け詳細仕様書、`CHANGELOG.md` = 変更履歴・新しい順・過去の記述は書き換えない、`NOTICE.md` = ライセンス通知、`AGENTS.md` = エージェント向け運用マニュアル) を中心に、プロジェクト概要、ビルド・テスト・インストール方法、やってはいけないことを記載。
+- マウスカーソル消失: 2026-12-19 時点で再発していないため様子見とする (既知の問題としてはクローズ扱い)。
+- 検証: `cargo build --workspace --release` 成功 (バイナリ 41,936,896 バイト)。`cargo test --workspace --release` は 39 passed (tvjp 37 + tv-player 2)、0 failed、5 ignored。録画 ch27 TS ヘッドレス復号は 424 フレーム (audio 663、NHK携帯G・東京)。DRM 軽量化テスト PASS (112.77 秒)。GUI (Xvfb :98): 起動時に 1seg ch27 が自動再生 (●ロック、15.0fps、音声あり)、スポーツジャンルに BOATRACE を表示、TVer 日テレ系・ABEMA SPECIAL・NHK ONE (NHK G) が Chrome でタイルに再生。終了はいずれもクリーンで chromedriver / Chrome の残存なし。
+
+
 ## tvjp へのリネーム (2026-12-18)
 
 - プロジェクト名・コマンド名を tv-viewer から tvjp に変更。ソフトウェア表示名は「TVJP - Television Viewer for Japanese Programs」(README、--help、ウィンドウタイトル、.desktop の Name)。リポジトリも zeroshiki-muse/tv-viewer から zeroshiki-muse/tvjp にリネーム (GitHub API PATCH /repos。旧 URL はリダイレクトされる)。ローカルの作業ディレクトリも ~/tv-viewer から ~/tvjp に移動。
