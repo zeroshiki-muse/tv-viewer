@@ -226,6 +226,11 @@ fn main() -> Result<()> {
     // GUI mode.
     let cfg_path = Config::find_config(channels_arg.as_deref())
         .context("channels.toml not found (use --channels)")?;
+    // When the system default (/usr/share/tvjp/channels.toml) is the
+    // one found, copy it to ~/tvjp/channels.toml on first use: the
+    // system file is read-only, and the GUI writes back to it
+    // (audio_mode, channel refresh).
+    let cfg_path = Config::writable_config(&cfg_path);
     let config = Arc::new(Config::load(&cfg_path)?);
     // Hardware decoding: CLI flag wins, then channels.toml, then none.
     let hwaccel = hwaccel_arg

@@ -208,27 +208,56 @@ impl Config {
         toml::from_str(&text).context("cannot parse channels.toml")
     }
 
+    /// System-wide default channels.toml shipped by the .deb
+    /// (/usr/share/tvjp/channels.toml). Read-only for normal users:
+    /// writes (audio_mode, channel refresh) always go to the user's
+    /// copy, see writable_config().
+    pub const SYSTEM_CONFIG: &str = "/usr/share/tvjp/channels.toml";
+
     /// Where channels.toml lives: --channels arg, ./channels.toml,
     /// ~/tvjp/channels.toml (or ~/tv-viewer/channels.toml for the old
-    /// name, or ~/isdbt-viewer/channels.toml), or next to the executable.
+    /// name, or ~/isdbt-viewer/channels.toml), /usr/share/tvjp/
+    /// channels.toml (the .deb system default), or next to the
+    /// executable.
     pub fn find_config(arg: Option<&str>) -> Option<PathBuf> {
+        let home = std::env::var("HOME").ok().map(PathBuf::from);
+        Config::find_config_in(
+            arg,
+            Path::new("."),
+            home.as_deref(),
+            Path::new(Self::SYSTEM_CONFIG),
+        )
+    }
+
+    /// Same search, with the roots injectable so tests can use
+    /// temporary directories instead of the real HOME / /usr/share.
+    fn find_config_in(
+        arg: Option<&str>,
+        cwd_dir: &Path,
+        home: Option<&Path>,
+        system: &Path,
+    ) -> Option<PathBuf> {
         if let Some(p) = arg {
             let p = PathBuf::from(p);
             if p.exists() {
                 return Some(p);
             }
         }
-        let cwd = PathBuf::from("channels.toml");
+        let cwd = cwd_dir.join("channels.toml");
         if cwd.exists() {
             return Some(cwd);
         }
-        if let Ok(home) = std::env::var("HOME") {
-            for name in ["tvjp/channels.toml", "tv-viewer/channels.toml", "isdbt-viewer/channels.toml"] {
-                let p = PathBuf::from(&home).join(name);
+        if let Some(home) = home {
+            for name in ["tvjp/channels.toml", "tv-viewer/channels.toml", "isdbt-viewer/channels.toml"]
+            {
+                let p = home.join(name);
                 if p.exists() {
                     return Some(p);
                 }
             }
+        }
+        if system.exists() {
+            return Some(system.to_path_buf());
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -239,6 +268,57 @@ impl Config {
             }
         }
         None
+    }
+
+    /// Make the found config writable. When the found file is the
+    /// read-only system default, copy it to ~/tvjp/channels.toml on
+    /// first use and return the copy; afterwards the user copy is
+    /// used (an existing user copy is never overwritten). Other
+    /// locations are returned unchanged. On copy failure, log a
+    /// warning and return the system path: the app then runs
+    /// read-only (writes are skipped with a warning, never a crash).
+    pub fn writable_config(found: &Path) -> PathBuf {
+        let home = std::env::var("HOME").ok().map(PathBuf::from);
+        Config::writable_config_in(found, home.as_deref(), Path::new(Self::SYSTEM_CONFIG))
+    }
+
+    fn writable_config_in(found: &Path, home: Option<&Path>, system: &Path) -> PathBuf {
+        if found != system {
+            return found.to_path_buf();
+        }
+        let Some(home) = home else {
+            log::warn!(
+                "system channels.toml in use but HOME is unset; using read-only {}",
+                found.display()
+            );
+            return found.to_path_buf();
+        };
+        let user = home.join("tvjp").join("channels.toml");
+        if user.exists() {
+            return user;
+        }
+        if let Some(dir) = user.parent() {
+            if let Err(e) = fs::create_dir_all(dir) {
+                log::warn!(
+                    "cannot create {}: {e}; using read-only system channels.toml",
+                    dir.display()
+                );
+                return found.to_path_buf();
+            }
+        }
+        match fs::copy(found, &user) {
+            Ok(_) => {
+                log::info!("copied system channels.toml to {}", user.display());
+                user
+            }
+            Err(e) => {
+                log::warn!(
+                    "cannot copy system channels.toml to {}: {e}; using read-only",
+                    user.display()
+                );
+                found.to_path_buf()
+            }
+        }
     }
 
     pub fn channel(&self, id: &str) -> Option<&Channel> {
@@ -298,5 +378,151 @@ impl Config {
         text.push('\n');
         fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scratch tree for one test: cwd/, home/, system/ (a file path).
+    /// Removed at the end of the test; the name includes the test
+    /// name so parallel tests never share a directory.
+    struct Scratch {
+        root: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("tvjp-config-test-{}-{}", name, std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("cwd")).unwrap();
+            fs::create_dir_all(root.join("home")).unwrap();
+            Self { root }
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.root.join("cwd")
+        }
+
+        fn home(&self) -> PathBuf {
+            self.root.join("home")
+        }
+
+        /// The system default, as a file path (created on demand).
+        fn system(&self) -> PathBuf {
+            self.root.join("system-channels.toml")
+        }
+
+        fn write(&self, path: &Path, content: &str) {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).unwrap();
+            }
+            fs::write(path, content).unwrap();
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn find_config_arg_wins() {
+        let s = Scratch::new("arg_wins");
+        let arg = s.cwd().join("custom.toml");
+        s.write(&arg, "arg");
+        s.write(&s.cwd().join("channels.toml"), "cwd");
+        s.write(&s.home().join("tvjp/channels.toml"), "home");
+        s.write(&s.system(), "system");
+        let found = Config::find_config_in(
+            Some(arg.to_str().unwrap()),
+            &s.cwd(),
+            Some(&s.home()),
+            &s.system(),
+        );
+        assert_eq!(found, Some(arg));
+    }
+
+    #[test]
+    fn find_config_prefers_cwd_over_home_and_system() {
+        let s = Scratch::new("cwd_first");
+        let cwd = s.cwd().join("channels.toml");
+        s.write(&cwd, "cwd");
+        s.write(&s.home().join("tvjp/channels.toml"), "home");
+        s.write(&s.system(), "system");
+        let found = Config::find_config_in(None, &s.cwd(), Some(&s.home()), &s.system());
+        assert_eq!(found, Some(cwd));
+    }
+
+    #[test]
+    fn find_config_prefers_home_over_system() {
+        let s = Scratch::new("home_over_system");
+        let home = s.home().join("tvjp/channels.toml");
+        s.write(&home, "home");
+        s.write(&s.system(), "system");
+        let found = Config::find_config_in(None, &s.cwd(), Some(&s.home()), &s.system());
+        assert_eq!(found, Some(home));
+    }
+
+    #[test]
+    fn find_config_falls_back_to_system() {
+        let s = Scratch::new("system_fallback");
+        let system = s.system();
+        s.write(&system, "system");
+        let found = Config::find_config_in(None, &s.cwd(), Some(&s.home()), &system);
+        assert_eq!(found, Some(system));
+    }
+
+    #[test]
+    fn find_config_returns_none_when_nothing_exists() {
+        let s = Scratch::new("nothing");
+        let found = Config::find_config_in(None, &s.cwd(), Some(&s.home()), &s.system());
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn writable_config_copies_system_default() {
+        let s = Scratch::new("copy_system");
+        let system = s.system();
+        s.write(&system, "hwaccel = \"none\"\n");
+        let out = Config::writable_config_in(&system, Some(&s.home()), &system);
+        let user = s.home().join("tvjp").join("channels.toml");
+        assert_eq!(out, user);
+        assert_eq!(fs::read_to_string(&user).unwrap(), "hwaccel = \"none\"\n");
+    }
+
+    #[test]
+    fn writable_config_keeps_existing_user_copy() {
+        let s = Scratch::new("keep_user_copy");
+        let system = s.system();
+        s.write(&system, "system");
+        let user = s.home().join("tvjp").join("channels.toml");
+        s.write(&user, "user");
+        let out = Config::writable_config_in(&system, Some(&s.home()), &system);
+        assert_eq!(out, user);
+        assert_eq!(fs::read_to_string(&user).unwrap(), "user");
+    }
+
+    #[test]
+    fn writable_config_leaves_other_paths_alone() {
+        let s = Scratch::new("other_paths");
+        let other = s.cwd().join("channels.toml");
+        s.write(&other, "other");
+        let out = Config::writable_config_in(&other, Some(&s.home()), &s.system());
+        assert_eq!(out, other);
+    }
+
+    #[test]
+    fn writable_config_falls_back_when_copy_fails() {
+        let s = Scratch::new("copy_fails");
+        // The "system" path is a directory, so fs::copy fails.
+        let system = s.root.join("system-dir");
+        fs::create_dir_all(&system).unwrap();
+        let out = Config::writable_config_in(&system, Some(&s.home()), &system);
+        assert_eq!(out, system);
+        assert!(!s.home().join("tvjp").join("channels.toml").exists());
     }
 }
