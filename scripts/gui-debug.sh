@@ -112,11 +112,22 @@ measure_offset() {
         log "offset override from TVJP_GUI_Y_OFFSET: y=$oy"
     else
         # Primary: _NET_FRAME_EXTENTS = left, right, top, bottom.
-        local ext
-        ext="$(DISPLAY="$(display)" xprop -id "$win" _NET_FRAME_EXTENTS 2>/dev/null | sed 's/.*= //; s/,//g')"
+        # The window manager sets it a moment after the window
+        # appears, so retry briefly; xprop prints "<atom>:  not
+        # found." until then, which must not be mistaken for numbers.
+        local ext i
+        ext=""
+        for i in $(seq 1 10); do
+            ext="$(DISPLAY="$(display)" xprop -id "$win" _NET_FRAME_EXTENTS 2>/dev/null | sed 's/.*= //; s/,//g')"
+            if echo "$ext" | grep -qE '^[0-9]+ [0-9]+ [0-9]+ [0-9]+$'; then
+                ox="$(echo "$ext" | awk '{print $1}')"
+                oy="$(echo "$ext" | awk '{print $3}')"
+                break
+            fi
+            ext=""
+            sleep 0.5
+        done
         if [ -n "$ext" ]; then
-            ox="$(echo "$ext" | awk '{print $1}')"
-            oy="$(echo "$ext" | awk '{print $3}')"
             log "offset measured via _NET_FRAME_EXTENTS: $ox,$oy"
         else
             # Fallback: xdotool reports true + extents, xwininfo reports
@@ -136,8 +147,14 @@ measure_offset() {
         fi
     fi
     # Client origin in root coordinates (xwininfo absolute position).
-    cx="$(DISPLAY="$(display)" xwininfo -id "$win" 2>/dev/null | grep 'Absolute upper-left X' | awk '{print $NF}')"
-    cy="$(DISPLAY="$(display)" xwininfo -id "$win" 2>/dev/null | grep 'Absolute upper-left Y' | awk '{print $NF}')"
+    # Retry briefly: a just-mapped window may not answer yet.
+    local i
+    for i in $(seq 1 10); do
+        cx="$(DISPLAY="$(display)" xwininfo -id "$win" 2>/dev/null | grep 'Absolute upper-left X' | awk '{print $NF}')"
+        cy="$(DISPLAY="$(display)" xwininfo -id "$win" 2>/dev/null | grep 'Absolute upper-left Y' | awk '{print $NF}')"
+        [ -n "$cx" ] && [ -n "$cy" ] && break
+        sleep 0.5
+    done
     state_set OFFSET_X "$ox"
     state_set OFFSET_Y "$oy"
     state_set CLIENT_X "${cx:-0}"
@@ -343,20 +360,26 @@ cmd_calibrate() {
         # hand", not "the offset is wrong".
         local ds="$HOME/.cache/tvjp/debug-state.json"
         [ -f "$ds" ] || die "--verify needs the debug-state file (run with TVJP_DEBUG_STATE=1)"
+        local fail=0 genre
         cmd_click 220 11 --window >/dev/null
         sleep 2
-        local genre
         genre="$(python3 -c "import json; print(json.load(open('$ds')).get('genre_filter',''))" 2>/dev/null)"
         if [ "$genre" = "スポーツ" ]; then
             log "verify PASS: genre_filter=スポーツ after click"
         else
             log "verify FAIL: genre_filter=$genre (expected スポーツ)"
+            fail=1
         fi
         cmd_click 70 11 --window >/dev/null
         sleep 1
         genre="$(python3 -c "import json; print(json.load(open('$ds')).get('genre_filter',''))" 2>/dev/null)"
-        log "restored genre_filter=$genre"
-        [ "$genre" = "スポーツ" ] && return 0 || return 1
+        if [ "$genre" = "総合" ]; then
+            log "restored genre_filter=総合"
+        else
+            log "restore FAIL: genre_filter=$genre (expected 総合)"
+            fail=1
+        fi
+        return $fail
     fi
     return 0
 }
