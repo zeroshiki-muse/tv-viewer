@@ -107,6 +107,14 @@
 - 終了は状態ファイルの PID 指定でのみ行う。`pkill -f` は使わない
   (自分の SSH コマンド行にマッチしてセッションを殺す)。
 
+## Wayland
+
+- Embedded Wayland Server (`wayland` feature、既定で無効・オプトイン、`make install FEATURES=wayland`)。tvjp 自身が Wayland サーバになり、Chrome をクライアントとして起動して egui のタイルに合成する。X11 方式は残し、`WAYLAND_DISPLAY` の有無で切り替える。サーバ起動失敗時は X11 方式にフォールバックする。
+- SSH は tty セッションのため、GUI 作業には `WAYLAND_DISPLAY=/run/user/1001/wayland-0` と `XDG_RUNTIME_DIR=/run/user/1001` を指定する（muse のセッション。`loginctl` で確認すること）。
+- 実セッションでのテストは短時間・最小限にし、終了後はテストプロセスを確実に終了させること。Kimura のウィンドウや設定に触れないこと。
+- マルチディスプレイでの透明化は 2026-12-19 に調査したが原因特定できず、再現もしなかった（実機は単一ディスプレイ）。コードに透明化する設定はない。
+- 診断：`tvjp --diagnostics` に `wayland` / `embedded_wayland` を表示。`TVJP_DEBUG_STATE` には `chrome.embedded_wayland` と `web_tile` が追加される。
+
 ## やってはいけないこと
 
 - force push は禁止。main に直接コミットして push する (作業が完了するまで
@@ -117,4 +125,4 @@
 - `CHANGELOG.md` の過去の記述は書き換えないこと。
 - `~/tv-viewer-genre` は残しておくこと (削除しないこと)。
   isdbt-viewer には何もしないこと。
-- Wayland 対応・ドングル購入・マルチビューは範囲外。
+- ドングル購入・マルチビューは範囲外（Wayland 対応は 2026-12-19 に実装済み — 下記参照）。
