@@ -963,14 +963,6 @@ user_agent = "windows-chrome"
 genre = "趣味"
 
 [[web]]
-id = "mahjong-2"
-name = "麻雀2"
-url = "https://abema.tv/now-on-air/mahjong-2"
-backend = "selenium-chrome"
-user_agent = "windows-chrome"
-genre = "趣味"
-
-[[web]]
 id = "shogi"
 name = "将棋"
 url = "https://abema.tv/now-on-air/shogi"
@@ -1027,6 +1019,13 @@ user_agent = "windows-chrome"
 genre = "情報"
 
 [[web]]
+id = "boatrace"
+name = "BOATRACE"
+url = "https://abema.tv/now-on-air/boatrace"
+backend = "selenium-chrome"
+user_agent = "windows-chrome"
+
+[[web]]
 id = "keirin-auto"
 name = "競輪・オートレース"
 url = "https://abema.tv/now-on-air/keirin-auto"
@@ -1057,39 +1056,89 @@ genre = "趣味"
 # page). The lineup changes with the time of day.
 
 [[web]]
-id = "youtube-news-ntv-news"
-name = "日テレNEWS"
-url = "https://www.youtube.com/watch?v=M7BL8THCOss"
+id = "youtube-news-kbcnewsch"
+name = "福岡・佐賀 KBC NEWS"
+url = "https://www.youtube.com/watch?v=Ut6MyioCj-M"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
-id = "youtube-news-weathernews"
-name = "ウェザーニュース"
-url = "https://www.youtube.com/watch?v=etR7B0J4Knk"
+id = "youtube-news-thepagejp"
+name = "THE PAGE（ザ・ページ）"
+url = "https://www.youtube.com/watch?v=8EtPgcigCBc"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-tvtokyobiz"
+name = "テレ東BIZ ダイジェスト"
+url = "https://www.youtube.com/watch?v=u4wX9v7p_Bg"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
 id = "youtube-news-tbsnewsdig"
 name = "TBS NEWS DIG Powered by JNN"
-url = "https://www.youtube.com/watch?v=_tduswfJKkk"
+url = "https://www.youtube.com/watch?v=1lvLYeQwJRk"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
 id = "youtube-news-annnewsch"
 name = "ANNnewsCH"
-url = "https://www.youtube.com/watch?v=rM7OwJMgsWA"
+url = "https://www.youtube.com/watch?v=ID9rn2FJ0Jw"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-weathernews"
+name = "ウェザーニュース"
+url = "https://www.youtube.com/watch?v=f5DhMkyIiaw"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-ntv-news"
+name = "日テレNEWS"
+url = "https://www.youtube.com/watch?v=HWnPtpdahT0"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-rkbnews"
+name = "RKB毎日放送NEWS"
+url = "https://www.youtube.com/watch?v=lL45MeuXnjc"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-xe69982e4ba"
+name = "時事通信映像センター"
+url = "https://www.youtube.com/watch?v=-VzEVZZAJPM"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
 id = "youtube-news-fnnnewsch"
 name = "FNNプライムオンライン"
-url = "https://www.youtube.com/watch?v=dfVK7ld38Ys"
+url = "https://www.youtube.com/watch?v=kdqOOLOne1A"
 backend = "selenium-chrome"
 genre = "ニュース"
+
+[[web]]
+id = "youtube-news-mbsnews"
+name = "MBS NEWS"
+url = "https://www.youtube.com/watch?v=5sJbHWurzg0"
+backend = "selenium-chrome"
+genre = "ニュース"
+
+[[web]]
+id = "youtube-news-nhkworldjapan"
+name = "NHK WORLD-JAPAN"
+url = "https://www.youtube.com/watch?v=IimtbuqYIE8"
+backend = "selenium-chrome"
+genre = "ニュース"
+
 
 # END YOUTUBE-NEWS
 

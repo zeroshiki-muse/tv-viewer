@@ -902,11 +902,36 @@ fn refresh_tbsfree(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)>
     Ok((entries, names))
 }
 
+/// Percent-decode `%XX` escapes (a Japanese @handle arrives as
+/// `/@%E6%99%82...`). Invalid / incomplete escapes are left as-is.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// YouTube channel slug from its href: "/@ntv_news" -> "ntv-news",
 /// "/channel/UCxxxx" -> "ucxxxx". ASCII alphanumerics only, lower
-/// case, other characters become a single '-'.
+/// case, other characters become a single '-'. A handle with no
+/// ASCII at all (e.g. a Japanese @handle, percent-decoded to
+/// Japanese) falls back to a short stable id from the href's
+/// percent-encoded bytes, so the channel is kept instead of
+/// dropped and the id stays short.
 fn yt_channel_slug(href: &str) -> String {
-    let raw = href.trim_start_matches('/').trim_start_matches('@');
+    let decoded = percent_decode(href);
+    let raw = decoded.trim_start_matches('/').trim_start_matches('@');
     let raw = raw.strip_prefix("channel/").unwrap_or(raw);
     let mut out = String::new();
     for c in raw.chars() {
@@ -916,7 +941,17 @@ fn yt_channel_slug(href: &str) -> String {
             out.push('-');
         }
     }
-    out.trim_matches('-').to_string()
+    let slug = out.trim_matches('-').to_string();
+    if !slug.is_empty() {
+        return slug;
+    }
+    let hex: String = href
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(10)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    format!("x{hex}")
 }
 
 /// YouTube Live News channels, one entry per channel. Opens the
@@ -929,7 +964,15 @@ fn yt_channel_slug(href: &str) -> String {
 /// stream); the channel URL would need another click to reach the
 /// stream. Returns (channels.toml entries text, channel names).
 /// The ss= filter param is not hardcoded: the shelf-title click is
-/// what selects the shelf.
+/// what selects the shelf. The title link is the <a> wrapping the
+/// #title span (the <a> itself has no id/class, so the old
+/// `a#title, a.title, #title a` selector never matched and the
+/// click silently did nothing). After the click, wait for the SPA
+/// content swap (the URL changes ~1 s before the filtered grid
+/// renders; the grid has no shelves) before collecting items, or
+/// the livetab's mixed channels leak in. The filtered list is
+/// virtualized, so scroll down in steps and accumulate every
+/// channel seen until no new channel appears.
 fn refresh_youtube_news(backend: &mut ChromeBackend) -> Result<(String, Vec<String>)> {
     const LIVETAB: &str = "https://www.youtube.com/channel/UC4R8DWoMoI7CAwX8_LjQHig/livetab";
     const CLICK_NEWS_SHELF_JS: &str = r#"return (() => {
@@ -938,7 +981,10 @@ fn refresh_youtube_news(backend: &mut ChromeBackend) -> Result<(String, Vec<Stri
         return t && (t.textContent || '').includes('ライブ配信中 - ニュース');
       });
       if (!shelf) return 'no-shelf';
-      const a = shelf.querySelector('a#title, a.title, #title a');
+      // The title is a <span id="title"> inside the link (the link
+      // itself has no id/class), so take the link wrapping the title.
+      const titleEl = shelf.querySelector('#title, .title');
+      const a = titleEl ? titleEl.closest('a') : null;
       if (!a) return 'no-title-link';
       a.click(); return 'clicked';
     })()"#;
@@ -996,10 +1042,37 @@ fn refresh_youtube_news(backend: &mut ChromeBackend) -> Result<(String, Vec<Stri
             })
             .unwrap_or_default()
     };
-    // After the click the filtered view loads: poll its items.
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // After the click the filtered view loads. The list is
+    // virtualized: more items load as you scroll down, and items
+    // above can leave the DOM, so scroll in steps and accumulate
+    // every channel seen (deduplicated), until no new channel
+    // appears for a few rounds.
     let mut rows: Vec<(String, String, String)> = Vec::new();
     if clicked == "clicked" {
+        // Wait for the SPA navigation to the filtered view (the
+        // shelf link's ?ss= URL) AND for its content to render.
+        // The URL changes before the content swaps: right after
+        // the click the page still shows the livetab (its shelves
+        // + mixed channels), and the filtered news grid (no
+        // shelves, news only) appears ~1 s later. Collecting items
+        // before the swap would seed the list with the livetab's
+        // mixed channels (games + music + boat race ...).
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let swapped = backend
+                .eval(
+                    "return location.href.includes('?ss=') && document.querySelectorAll('ytd-rich-shelf-renderer, ytd-shelf-renderer').length === 0 && document.querySelectorAll('ytd-rich-item-renderer').length > 0",
+                    Duration::from_secs(30),
+                )
+                .map(|v| v.as_bool().unwrap_or(false))
+                .unwrap_or(false);
+            if swapped || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // Wait for the filtered view to render at least one item.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             let v = backend
                 .eval(NEWS_ITEMS_JS, Duration::from_secs(30))
@@ -1009,6 +1082,35 @@ fn refresh_youtube_news(backend: &mut ChromeBackend) -> Result<(String, Vec<Stri
                 break;
             }
             std::thread::sleep(Duration::from_secs(2));
+        }
+        let mut seen_hrefs: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
+        let mut no_new_rounds = 0;
+        for _ in 0..25 {
+            let _ = backend.eval(
+                "window.scrollBy(0, window.innerHeight); return true;",
+                Duration::from_secs(30),
+            );
+            std::thread::sleep(Duration::from_secs(2));
+            let v = backend
+                .eval(NEWS_ITEMS_JS, Duration::from_secs(30))
+                .context("YouTube news items eval failed")?;
+            let now = parse_rows(&v);
+            let mut new_here = 0;
+            for row in now {
+                if !seen_hrefs.contains(&row.1) {
+                    seen_hrefs.push(row.1.clone());
+                    rows.push(row);
+                    new_here += 1;
+                }
+            }
+            if new_here == 0 {
+                no_new_rounds += 1;
+                if no_new_rounds >= 3 {
+                    break;
+                }
+            } else {
+                no_new_rounds = 0;
+            }
         }
     }
     if rows.is_empty() {
@@ -1246,6 +1348,15 @@ mod tests {
         assert_eq!(yt_channel_slug("/@tbsnewsdig"), "tbsnewsdig");
         assert_eq!(yt_channel_slug("/channel/UCXRlIK3Cw_TJIQC5kSJJQMg"), "ucxrlik3cw-tjiqc5ksjjqmg");
         assert_eq!(yt_channel_slug("/@FNNnewsCH"), "fnnnewsch");
+        // A Japanese @handle arrives percent-encoded; decoding it
+        // keeps the slug short (no %-escape hex run), and a handle
+        // with no ASCII at all falls back to a short stable id
+        // instead of being dropped.
+        assert_eq!(
+            yt_channel_slug("/@%E6%99%82%E4%BA%8B%E9%80%9A%E4%BF%A1%E6%98%A0%E5%83%8F%E3%82%BB%E3%83%B3%E3%82%BF%E3%83%BC"),
+            "xe69982e4ba"
+        );
+        assert_eq!(percent_decode("/@%E6%97%A5%E6%9C%AC"), "/@日本");
     }
 
     #[test]
@@ -1426,5 +1537,38 @@ mod tests {
         assert!(replace_section(text, "MISSING", "x").is_err());
     }
 
+
+
+    /// Live test (ignored by default): run the real
+    /// refresh_youtube_news and report the channels found. It
+    /// exercises the shelf-title click, the content-swap wait and
+    /// the scroll accumulation. The count assertion is loose (the
+    /// live lineup varies by time of day); the printed list is
+    /// the real check.
+    #[test]
+    #[ignore]
+    fn refresh_youtube_news_live() {
+        assert!(
+            crate::chrome::available(),
+            "selenium-chrome backend unavailable"
+        );
+        let profile = std::env::temp_dir().join("tv-viewer-chrome-refresh-yt");
+        let _ = std::fs::remove_dir_all(&profile);
+        let mut backend =
+            ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");
+        let (entries, names) = refresh_youtube_news(&mut backend)
+            .expect("refresh_youtube_news failed");
+        eprintln!("YOUTUBE-NEWS channels ({}): {:?}", names.len(), names);
+        eprintln!("YOUTUBE-NEWS entries:\n{entries}");
+        // The news shelf renders at least a few live channels
+        // whenever it is up; the old broken click only ever got 3
+        // via the fallback, the fixed scroll gets ~10+.
+        assert!(
+            names.len() >= 3,
+            "too few YouTube Live News channels: {names:?}"
+        );
+        backend.close();
+        let _ = std::fs::remove_dir_all(&profile);
+    }
 
 }

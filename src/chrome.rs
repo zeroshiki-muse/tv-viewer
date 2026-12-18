@@ -1058,6 +1058,42 @@ async fn drv_reveal_controls(d: &WebDriver) -> VideoInfo {
     drv_main_video(d).await
 }
 
+/// Real mouse click at the main video's centre (a trusted user
+/// gesture, so it counts as user activation for autoplay). Unlike
+/// clicking the <video> element, this is not blocked when a poster
+/// overlay covers the video: the topmost element at that point
+/// receives the click. NHK ONE's player is a poster overlay over
+/// the video — the overlay starts the player (sets up MSE, loads
+/// the stream), so the click must go through it; clicking the
+/// <video> element fails with "click intercepted". The mouse is
+/// routed via the video's bottom-left corner first (see
+/// drv_hover_video_safe_entry) so its path never crosses the
+/// settings button.
+async fn drv_click_video_center(d: &WebDriver, video: &VideoInfo) -> bool {
+    if !video.exists {
+        return false;
+    }
+    drv_hover_video_safe_entry(d, video).await;
+    let x = clamp_hover(video.cx, video.iw);
+    let y = clamp_hover(video.cy, video.ih);
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        d.action_chain().move_to(x, y).click().perform(),
+    )
+    .await
+    {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            log::info!("chrome: player driver: video-centre click failed: {e:#}");
+            false
+        }
+        Err(_) => {
+            log::info!("chrome: player driver: video-centre click timed out");
+            false
+        }
+    }
+}
+
 /// Click a <button> by its exact visible text (JS click, so it
 /// does not move the mouse). Returns true when a matching button
 /// was found and clicked.
@@ -1328,13 +1364,17 @@ async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
             }
         }
         if video.paused {
-            // Click the video itself. A WebDriver click is a trusted
-            // gesture, and the topmost element at the video's centre
-            // receives it — so a big centre play button is clicked too.
+            // Click the video's centre with the mouse. A real mouse
+            // click is a trusted gesture, and the topmost element
+            // at the centre receives it — so a big centre play
+            // button is clicked too, and a poster overlay over the
+            // video (NHK ONE) is clicked through instead of
+            // failing with "click intercepted" (clicking the
+            // <video> element cannot reach through the overlay).
             if stale() {
                 return;
             }
-            if click_first_video(&d).await.unwrap_or(false) {
+            if drv_click_video_center(&d, &video).await {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 video = drv_main_video(&d).await;
                 if !video.paused {
@@ -1412,7 +1452,7 @@ async fn drive_player(d: WebDriver, state: Arc<Mutex<ChromeState>>, gen: u64) {
     }
     video = drv_main_video(&d).await;
     if video.paused {
-        if click_first_video(&d).await.unwrap_or(false) {
+        if drv_click_video_center(&d, &video).await {
             tokio::time::sleep(Duration::from_secs(2)).await;
             video = drv_main_video(&d).await;
             if !video.paused {
@@ -3004,5 +3044,4 @@ mod tests {
         backend.close();
         let _ = std::fs::remove_dir_all(&profile);
     }
-
 }
