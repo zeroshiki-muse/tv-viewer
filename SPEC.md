@@ -666,6 +666,141 @@ DRM やコーデックの問題を解決するものではなく、モバイル�
 - 長期的には ISDB-T 復調そのものを Rust で実装する (現状、使える
   Rust クレートは存在しない)。
 
+## デバッグの仕組み (Xvfb ハーネスと診断機能)
+
+GUI のデバッグは、リポジトリ内の外部ハーネス `scripts/gui-debug.sh`
+(Xvfb + xfwm4 + maim + xdotool) と、本体の小さな診断機能
+(`tvjp --diagnostics` と `TVJP_DEBUG_STATE` のライブ状態ファイル)
+のハイブリッドで行う。Xvfb の起動・スクリーンショット・クリックは
+アプリ本体にはできない (外部にしか置けない) ためハーネス側に置き、
+本体には内部状態の報告だけを持たせる。デバッグ用コードはフラグ・
+環境変数で明示的に有効化したときだけ動き、通常実行時の挙動は変えない。
+
+### ハーネス scripts/gui-debug.sh
+
+bash 製。状態は `/tmp/tvjp-gui-debug/` に置く (state ファイル、
+shots/、logs/、dumps/)。コマンド:
+
+- `start [--display :98]`: 空きディスプレイで Xvfb + xfwm4 を起動し、
+  DISPLAY と各 PID を state ファイルに書く。既に起動している場合は
+  再利用する (同じディスプレイで二重起動しない)。
+- `run [tvjp の引数...]`: 正しい環境変数 (DISPLAY、
+  `TVJP_CHROMEDRIVER=$HOME/.local/bin/chromedriver`、`RUST_LOG=info`、
+  `TVJP_DEBUG_STATE=1`) で tvjp をデタッチ起動 (setsid + nohup、
+  出力は logs/ へ)。ウィンドウが出るまで最大 30 秒待ち、出たら
+  `calibrate` (オフセット測定) を行う。
+- `shot <名前>`: maim でフルスクリーン撮影し shots/<名前>.png に保存。
+- `click <x> <y> [--root|--window]`: `--root` (既定) はスクリーン
+  ショット座標そのまま (ルート座標)。`--window` はクライアント領域
+  相対座標で、測定したフレームオフセットを自動で加算する。
+- `status`: プロセス一覧 (state の PID + `pgrep -x` の件数)、/tmp 使用率、
+  測定したオフセット値、デバッグ状態ファイルの要約、tvjp ログの末尾。
+- `stop`: state ファイルの PID 指定でのみ終了する (`pkill -f` は絶対に
+  使わない。パターンが自分の SSH コマンド行にマッチしてセッションを
+  殺すため)。tvjp は SIGTERM で正常終了させ (Drop が Chrome を殺す)、
+  Xvfb / xfwm4 も自分の起動したものだけを終了する。残存プロセスは
+  一覧するだけで殺さない。
+- `calibrate [--verify]`: フレームオフセットの測定 (下記)。`--verify`
+  はスポーツジャンルのラジオボタンをクリックし、デバッグ状態ファイルの
+  `genre_filter` がスポーツになることを確認してから総合に戻す。
+- `dump [名前]`: スクリーンショット + tvjp ログ末尾 + プロセス一覧 +
+  /tmp 使用率 + `tvjp --diagnostics` 出力 + デバッグ状態ファイルを
+  タイムスタンプ付きディレクトリ (dumps/<日時>[-名前]/) にまとめる。
+  失敗時の自動収集用。
+
+### 座標モデルとフレームオフセットの動的測定 (2026-12-19 調査)
+
+Xvfb 下で「クリックが約 22px 下にずれる」とされていた件の調査結果
+(2026-12-19、Xvfb :98/:99、xfwm4、ウィンドウ 960x640):
+
+- `xdotool mousemove` / `click` の座標はルート座標そのもの
+  (`getmouselocation` で確認済み)。maim のフルスクリーン撮影も
+  ルート座標。maim が描くカーソルの先端も真のポインタ位置と一致する
+  (先端のずれは 1〜4px)。つまりルート座標のクリックにオフセットは
+  不要で、約 22px のずれは描画の問題ではない。
+- 原因は `xdotool getwindowgeometry` の位置が、真の位置にフレーム
+  分 (左ボーダー + タイトルバー) を加えた値になること (二重計算)。
+  測定値: クライアント真位置 (5,29) に対し xdotool は (10,58) を返す。
+  ウィンドウを移動しても差は常にフレーム分 (5,29) のまま。
+  ウィンドウ位置を xdotool の値から計算してクリックすると、その分
+  だけ下 (と右) にずれる。これが約 22px (タイトルバー高さの目測) の
+  正体。
+- 対処は動的測定のみで、値はハードコードしない。`calibrate` は
+  `_NET_FRAME_EXTENTS` (xprop、左・右・上・下 = 5, 5, 29, 5) を
+  主手段とし、取得できない場合は xdotool 位置 − xwininfo 位置の差
+  (二重計算の差分がそのままフレーム分になる) をフォールバックとし、
+  それも駄目なら 0,0 とする。測定値は state ファイルに保存し、ログに
+  出す。環境変数 `TVJP_GUI_OFFSET="X,Y"` (または `TVJP_GUI_Y_OFFSET`)
+  が設定されている場合は測定値より優先する。
+- 注意: ウィンドウ出現直後は WM が `_NET_FRAME_EXTENTS` をまだ設定
+  していないことがある (xprop は `<atom>:  not found.` を返す)。
+  測定は最大 5 秒リトライし、数値 4 つでなければ未測定として扱う。
+  取得した CLIENT_X/Y (xwininfo の絶対位置) も同様にリトライする。
+  また `click --window` は `CLIENT_X/Y + 指定座標` をルート座標に
+  変換する。ウィンドウ相対とルート座標を混同しないこと。
+
+### tvjp --diagnostics
+
+`tvjp --diagnostics` は、解決された環境を JSON で標準出力に出して
+終了する。GUI もチューナーも触らず、何も書き込まない。出力例:
+
+```json
+{
+  "tool": "tvjp",
+  "build": {"version": "0.2.0", "git_commit": "ceaeb1a",
+            "features": {"cef": false, "servo": false}},
+  "paths": {
+    "chrome": "/opt/google/chrome/chrome",
+    "chrome_kind": "chrome", "chrome_version": "159.0.8154.107",
+    "chromedriver": "/home/muse/.local/bin/chromedriver",
+    "player_lib": "/home/muse/.local/lib/tvjp/libtv_player.so",
+    "player_lib_error": null,
+    "chrome_profile": "/home/muse/.cache/tv-viewer/chrome",
+    "rx1seg": "/usr/bin/rx1seg",
+    "channels_toml": "/home/muse/.local/bin/channels.toml",
+    "cache_dir": "/home/muse/.cache/tvjp", "debug_state": null
+  },
+  "backends": {"selenium_chrome": true, "ffmpeg_player_lib": true,
+               "rx1seg": true, "cef": false, "servo": false},
+  "channels": {"found": true, "total_1seg": 9, "total_web": 143,
+               "by_genre_1seg": {"総合": 9}, "by_genre_web": {"スポーツ": 14},
+               "settings": {"hwaccel": "none", "audio_mode": "stereo",
+                            "audio_delay_ms": null,
+                            "freq_correction_ppm": -75.0,
+                            "guard_interval": 0.125}},
+  "environment": {"display": ":98", "tvjp_chrome_set": false,
+                  "tvjp_chromedriver_set": false,
+                  "tvjp_player_lib_set": false, "isdbt_rx1seg_set": false}
+}
+```
+
+`git_commit` は build.rs がビルド時に `git rev-parse --short HEAD`
+で埋め込む (git がない環境では "unknown")。`chrome_profile` は
+旧 tv-viewer パスへのフォールバックを含む実際の解決結果。
+`--channels <パス>` で channels.toml の場所を指定できる (存在しない
+パスは無視され、通常の探索順にフォールバックする)。
+実装は `src/diagnostics.rs`。テストは同ファイル内
+(`report_has_required_keys` ほか)。
+
+### ライブ状態ファイル TVJP_DEBUG_STATE
+
+`TVJP_DEBUG_STATE` を設定すると、GUI が現在の状態を JSON ファイルに
+約 2 秒ごとに書き出す (logic() の末尾から呼ぶ。未設定時は従来通り
+何も書き出さない)。値はパス、または "1"/"true" で既定
+(`~/.cache/tvjp/debug-state.json`)。空・"0"・"false" は無効。
+書き込みは一時ファイル + リネームで原子的に行い、失敗しても通常動作
+には影響しない (debug ログ 1 行で次の周期に再試行する)。
+
+含まれるもの: タイムスタンプ、PID、uptime、バージョン、git_commit、
+playing、status、genre_filter、audio_mode、hwaccel、選択中の 1seg /
+Web チャンネル (id・name)、locked (受信ロック)、video (幅・高さ・
+ストリーム fps・デコーダ)、service (id・name・番組タイトル)、frames
+(表示・破棄)、fps (表示フレーム数から実測)、audio (レート・
+チャンネル数)、chrome (active・running・current_url・last_error・
+window)、backends (cef・chrome・servo・player_lib・rx1seg)、
+config_path。ハーネスはこのファイルを `status` / `calibrate --verify`
+で読み、スクリーンショットなしで状態を確認する。
+
 ## ライセンス
 
 - Rust ソース (`src/*.rs`)、テスト用スクリプト

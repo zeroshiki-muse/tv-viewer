@@ -167,21 +167,34 @@ measure_offset() {
 # --- commands -----------------------------------------------------------
 cmd_start() {
     need Xvfb; need xfwm4; need xdotool; need xwininfo; need xprop; need maim
-    local disp="${1:-}"
-    if [ -n "$disp" ]; then
-        disp="${disp#:}"; disp=":${disp}"
+    local requested=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --display) requested="${2:-}"; shift 2 ;;
+            --display=*) requested="${1#--display=}"; shift ;;
+            *) requested="$1"; shift ;;
+        esac
+    done
+    local disp
+    if [ -n "$requested" ]; then
+        disp=":${requested#:}"
     else
         disp="$(display)"
     fi
-    local num="${disp#:}"
-    local xvfb_pid wm_pid
+    local xvfb_pid wm_pid recorded
     xvfb_pid="$(state_get XVFB_PID)"
     wm_pid="$(state_get XFWM_PID)"
-    if alive "$xvfb_pid" && alive "$wm_pid" && [ "$(state_get DISPLAY)" = "$disp" ]; then
-        log "display $disp already running (Xvfb $xvfb_pid, xfwm4 $wm_pid); reusing"
-        echo "DISPLAY=$disp"
+    recorded="$(state_get DISPLAY)"
+    if alive "$xvfb_pid" && alive "$wm_pid" && [ -n "$recorded" ]; then
+        if [ -z "$requested" ] || [ "$recorded" = "$disp" ]; then
+            log "display $recorded already running (Xvfb $xvfb_pid, xfwm4 $wm_pid); reusing"
+        else
+            log "display $recorded already running (requested $disp is taken); reusing $recorded (run 'stop' first to switch)"
+        fi
+        echo "DISPLAY=$recorded"
         return 0
     fi
+    local num="${disp#:}"
     # Pick a free display if the requested one is taken.
     while [ -e "/tmp/.X${num}-lock" ]; do
         num=$((num + 1))
@@ -191,14 +204,19 @@ cmd_start() {
     mkdir -p "$LOG_DIR"
     setsid nohup Xvfb "$disp" -screen 0 1280x720x24 > "$LOG_DIR/xvfb${disp}.log" 2>&1 < /dev/null &
     xvfb_pid=$!
-    state_set DISPLAY "$disp"
-    state_set XVFB_PID "$xvfb_pid"
     local i
     for i in $(seq 1 20); do
         [ -e "/tmp/.X${num}-lock" ] && break
         sleep 0.5
     done
-    [ -e "/tmp/.X${num}-lock" ] || die "Xvfb did not come up on $disp (see $LOG_DIR/xvfb${disp}.log)"
+    # Record state only once Xvfb is actually up: a failed start must
+    # not poison the state file with a bogus DISPLAY.
+    if [ -e "/tmp/.X${num}-lock" ]; then
+        state_set DISPLAY "$disp"
+        state_set XVFB_PID "$xvfb_pid"
+    else
+        die "Xvfb did not come up on $disp (see $LOG_DIR/xvfb${disp}.log)"
+    fi
     log "starting xfwm4 on $disp"
     setsid nohup env DISPLAY="$disp" xfwm4 --display="$disp" > "$LOG_DIR/xfwm4${disp}.log" 2>&1 < /dev/null &
     wm_pid=$!
@@ -391,7 +409,10 @@ cmd_dump() {
     dumpdir="$DUMP_DIR/$ts${name:+-$name}"
     mkdir -p "$dumpdir"
     log "collecting debug bundle into $dumpdir"
-    cmd_shot "dump-$ts" >/dev/null 2>&1 && cp "$SHOT_DIR/dump-$ts.png" "$dumpdir/shot.png" 2>/dev/null || true
+    # Screenshot first, but a failed shot must not abort the bundle
+    # (cmd_shot dies on failure; maim directly with || true here).
+    mkdir -p "$SHOT_DIR"
+    DISPLAY="$(display)" maim "$SHOT_DIR/dump-$ts.png" 2>/dev/null && cp "$SHOT_DIR/dump-$ts.png" "$dumpdir/shot.png" 2>/dev/null || true
     [ -f "$STATE_FILE" ] && cp "$STATE_FILE" "$dumpdir/state"
     local logf
     logf="$(state_get TVJP_LOG)"

@@ -1,5 +1,18 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## Xvfb デバッグの仕組み (ハーネス + 診断機能) (2026-12-19)
+
+- クリック座標が約 22px 下にずれる件の原因を特定: `xdotool getwindowgeometry` の位置が、真の位置にフレーム分 (左ボーダー + タイトルバー) を加えた値になる (二重計算)。測定値: クライアント真位置 (5,29) に対し xdotool は (10,58) を返す。ウィンドウを移動しても差は常にフレーム分 (5,29) のまま。maim のスクリーンショットと xdotool のクリック座標はルート座標そのもので一致し、描かれるカーソルの先端も真のポインタ位置と一致する (ずれ 1〜4px)。つまりルート座標のクリックにオフセットは不要で、約 22px は `getwindowgeometry` の値をウィンドウ位置として使ったことによるタイトルバー高さ分のずれだった。
+- 外部ハーネス `scripts/gui-debug.sh` を追加 (Xvfb + xfwm4 + maim + xdotool)。コマンド: `start [--display :98]` / `run [tvjp の引数...]` / `shot <名前>` / `click <x> <y> [--root|--window]` / `status` / `stop` / `calibrate [--verify]` / `dump [名前]`。状態は `/tmp/tvjp-gui-debug/` (state、shots/、logs/、dumps/)。終了は state ファイルの PID 指定でのみ行い、`pkill -f` は使わない。
+- フレームオフセットは `calibrate` が `_NET_FRAME_EXTENTS` (xprop、左・右・上・下 = 5, 5, 29, 5) から動的に測る。環境固有のため値はハードコードしない。取得できない場合は xdotool 位置 − xwininfo 位置の差をフォールバックとし、それも駄目なら 0,0。上書きは `TVJP_GUI_OFFSET="X,Y"` (または `TVJP_GUI_Y_OFFSET`)。ウィンドウ出現直後は WM が `_NET_FRAME_EXTENTS` をまだ設定していないことがある (xprop は `<atom>:  not found.` を返す) ため、最大 5 秒リトライし、数値 4 つでなければ未測定として扱う。`click --window` はクライアント領域相対座標をルート座標に変換する。`calibrate --verify` はスポーツジャンルのラジオボタンをクリックし、デバッグ状態ファイルの `genre_filter` が変わることを確認してから総合に戻す。
+- `tvjp --diagnostics` を追加 (`src/diagnostics.rs`): 解決されたパス (Chrome/chromedriver/libtv_player.so/プロファイル/channels.toml)、バックエンドの有無、チャンネル数 (ジャンル別)、設定値、ビルド情報 (バージョン、git コミット、feature) を JSON で出して終了。GUI もチューナーも触らない。`git_commit` は build.rs がビルド時に `git rev-parse --short HEAD` で埋め込む (git がない環境では "unknown")。`player_lib::loaded_path()` と `receiver::rx1seg_path()` を追加。テスト 5 件を追加。
+- `TVJP_DEBUG_STATE` を追加: 設定すると GUI が現在の状態 (選択チャンネル、再生状態、fps、ドライバ状態、エラー) を `~/.cache/tvjp/debug-state.json` に約 2 秒ごとに書き出す (一時ファイル + リネームで原子的)。値はパス、または "1"/"true" で既定パス。未設定時は従来通り何も書き出さない。ハーネスはスクリーンショットなしで状態を読める。
+- ハーネスのバグ修正 (テスト中に発見): `start --display :98` の引数パースが `--display` 自体を表示名として扱い、表示 `:--display` を作ろうとしていた。`--display :98` / `--display=:98` / 素の `:98` を正しく解釈するようにした。起動失敗時に state ファイルへ不正な DISPLAY を書き込んで後続の `run`/`dump` を汚染していたため、Xvfb の起動確認後にだけ state を書くようにした。`dump` でスクリーンショット失敗時に `die` で全体が中断していたため、shot 失敗時はその部分だけ諦めて残りを集めるようにした。`start` の再利用判定も修正し、既に起動中の表示がある場合は要求と異なってもそれを再利用する (切り替えたい場合は `stop` を先に行う)。
+- 一時的な受信失敗 (2026-12-19 03:08、インストール済みバイナリでの最終確認の 1 回目): rx1seg は起動したが 25 秒で TS を出さず、player が `cannot open TS input: Invalid data found when processing input` で失敗し、ch27 は ○同期のまま映像なしになった。直後に単体 rx1seg を 15 秒実行したところ TMCC OK で 726KB の TS を受信し、ハーネスでの再試行では ●ロック・15.0fps 相当でライブ再生できた。原因は特定できていないが、停止直後の再起動時のドングル競合の可能性が高い。私の変更 (診断機能・ハーネス) とは無関係で、同じバイナリでの前後の実行は正常だった。
+- ドキュメント: AGENTS.md にデバッグ節を追加 (111 行)。SPEC.md に「デバッグの仕組み (Xvfb ハーネスと診断機能)」節を追加 (ハーネス設計、座標モデルと動的測定の仕組み、`--diagnostics` の出力形式、ライブ状態ファイルの形式)。README.md は変更なし (デバッグ機能は開発者向けのため)。
+- 検証: `cargo build --workspace --release` 成功 (バイナリ 42,041,168 バイト)。`cargo test --workspace --release` は 44 passed (tvjp 42 + tv-player 2)、0 failed、5 ignored。録画 ch27 TS ヘッドレス復号は 424 フレーム (packets=1108、audio 663、NHK携帯G・東京)。DRM 軽量化テスト PASS (115.31 秒)。GUI (Xvfb :100、ハーネス経由): `start`/`run`/`shot`/`click`/`status`/`stop`/`calibrate`/`dump` が正しく動作すること、`calibrate --verify` でスポーツへのクリックが genre_filter を変え総合へ復帰すること、`--diagnostics` が正しい JSON を出すこと、TVer 日テレ系・ABEMA SPECIAL・NHK ONE (NHK G) が Chrome でタイルに再生されること (NHK ONE は確認フロー完了後にライブ映像)、ワンセグ ch27 がライブ再生されること (●ロック、15.0fps 相当、音声あり) を確認。終了はいずれもクリーンで chromedriver / Chrome / rx1seg の残存なし。`make install` 完了 (バイナリ 42,041,168 バイト、libtv_player.so 1,802,672 バイト、インストール済み channels.toml は保持)。
+
+
 ## ABEMA BOATRACE のスポーツ移動 / README・SPEC 分離 / AGENTS.md (2026-12-19)
 
 - ABEMA の BOATRACE チャンネルをスポーツジャンルに移動: `src/refresh.rs` の `genre_name` で「BOATRACE」「ボートレース」を含むチャンネルをスポーツに判定。単体テスト `genre_name_rules` に 2 件追加。`channels.toml` を「チャンネル更新」で再生成し、boatrace が `genre = "スポーツ"` になったことを確認。

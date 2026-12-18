@@ -79,6 +79,25 @@
 - GUI テストは Xvfb 下で行う。テストは各サービスごとに 1 チャンネルだけ
   選ぶ (全チャンネルをテストしない)。
 
+## デバッグ (Xvfb ハーネスと診断機能)
+
+- GUI デバッグは `scripts/gui-debug.sh` (Xvfb + xfwm4 + maim + xdotool):
+  `start` / `run` / `shot <名前>` / `click <x> <y> [--root|--window]` /
+  `status` / `stop` / `calibrate [--verify]` / `dump [名前]`。状態は
+  `/tmp/tvjp-gui-debug/` (state、shots/、logs/、dumps/)。
+- 座標はルート座標が基準: スクリーンショットも xdotool のクリックも
+  ルート座標で一致する。`xdotool getwindowgeometry` の位置はフレーム分
+  だけ大きく出る (二重計算) ため、クリック計算には使わないこと。
+  フレームオフセットは `calibrate` が `_NET_FRAME_EXTENTS` から動的に
+  測る (環境固有のためハードコードしない)。上書きは `TVJP_GUI_OFFSET="X,Y"`。
+- `tvjp --diagnostics`: 解決されたパス・バックエンド・チャンネル数・
+  ビルド情報を JSON で出して終了 (GUI もチューナーも触らない)。
+- `TVJP_DEBUG_STATE=1` で、GUI が現在の状態 (選択チャンネル、再生状態、
+  fps、ドライバ状態) を `~/.cache/tvjp/debug-state.json` に約 2 秒ごとに
+  書き出す。ハーネスはスクリーンショットなしで状態を読める。
+- 終了は状態ファイルの PID 指定でのみ行う。`pkill -f` は使わない
+  (自分の SSH コマンド行にマッチしてセッションを殺す)。
+
 ## やってはいけないこと
 
 - force push は禁止。main に直接コミットして push する (作業が完了するまで
