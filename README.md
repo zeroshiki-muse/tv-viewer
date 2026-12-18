@@ -35,8 +35,11 @@ make install   # ~/.local/bin に入ります (sudo 不要)
 - 設定: `~/.local/bin/channels.toml` (初回のみ。2回目以降は上書きしないため、
   画面で保存した設定が消えません)
 
-Web チャンネル用の chromedriver は `make install` では入りません。
-別途用意してください (`~/.local/bin/chromedriver` など)。
+Web チャンネル用の chromedriver も `make install` で入ります
+(`~/.local/lib/tvjp/chromedriver`。コピー元は `~/.local/bin/chromedriver` で、
+見つからない場合は警告だけ出します)。Chrome が新しいメジャーバージョンに
+上がった場合は、合う chromedriver を `~/.local/bin/chromedriver` に
+置いてください (そちらが優先されます)。
 
 インストール後はアプリメニューから「TVJP - Television Viewer for Japanese
 Programs」を選んで起動できます。`~/.local/bin` が PATH に入っていない
@@ -51,11 +54,12 @@ sudo make install PREFIX=/usr/local
 deb パッケージで入れる場合:
 
 ```sh
-sudo dpkg -i tvjp_0.2.0-1_amd64.deb
+sudo dpkg -i tvjp_0.2.0-2_amd64.deb
 ```
 
 deb は次を入れます: バイナリ (`/usr/bin/tvjp`、旧名 `tv-viewer` は
 シンボリックリンク)、ワンセグ再生部 (`/usr/lib/tvjp/libtv_player.so`)、
+chromedriver (`/usr/lib/tvjp/chromedriver`)、
 ランチャー、アイコン、設定の既定 (`/usr/share/tvjp/channels.toml`)。
 初回起動時に設定の既定が `~/tvjp/channels.toml` にコピーされ、以後は
 そちらを使います (アップグレードで上書きされません)。
@@ -68,8 +72,8 @@ sudo apt install libavformat62 libavcodec62 libavdevice62 libswscale9 libswresam
 ```
 
 gr-isdbt-jp は apt リポジトリにないため、GitHub のリリースページから
-deb を入れてください。chromedriver は deb に含まれないため、
-`~/.local/bin/chromedriver` などに別途用意してください。詳しい設計は
+deb を入れてください。chromedriver は deb に同梱されています
+(`/usr/lib/tvjp/chromedriver`)。詳しい設計は
 [SPEC.md](SPEC.md) を参照してください。
 
 アンインストール:
@@ -165,7 +169,11 @@ ABEMA の編成は頻繁に変わるため、チャンネルが増減したと�
   Web チャンネルは視聴できます。rx1seg がない場合は gr-isdbt-jp を
   インストールするか、`ISDBT_RX1SEG` で rx1seg の場所を指定してください
 - **Web チャンネルが開かない**: chromedriver が見つかっていない
-  可能性があります。`~/.local/bin/chromedriver` に置いてください。
+  可能性があります。`tvjp --diagnostics` で `chromedriver` と
+  `selenium_chrome` を確認してください。deb / `make install` では
+  chromedriver が同梱されます (`/usr/lib/tvjp/chromedriver` /
+  `~/.local/lib/tvjp/chromedriver`)。同梱されていない古い
+  インストールでは、`~/.local/bin/chromedriver` に置いてください。
   Google Chrome のバージョンと chromedriver のメジャーバージョンが
   合っていることも確認してください。`/tmp` がいっぱいの場合も
   Chrome のセッション作成が失敗します (`failed to write prefs file`

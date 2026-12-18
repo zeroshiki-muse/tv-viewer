@@ -117,6 +117,13 @@ const GOOGLE_CHROME_BIN: &str = "/opt/google/chrome/chrome";
 /// PATH; `/snap/bin/chromium` is the snap binary itself.
 const SNAP_CHROMIUM_BIN: &str = "/snap/bin/chromium";
 
+/// chromedriver shipped by the tvjp .deb (and by `make install` into
+/// `<prefix>/lib/tvjp/`): the Chrome-for-Testing driver matching the
+/// Chrome the package was built against. A user-local driver in
+/// `~/.local/bin` still wins (see `resolve_chromedriver_binary`), so
+/// a newer Chrome can be served by dropping a matching driver there.
+const SYSTEM_CHROMEDRIVER: &str = "/usr/lib/tvjp/chromedriver";
+
 /// Which browser the resolved binary is: Google Chrome (Widevine DRM
 /// works) or Chromium (no Widevine CDM: DRM services cannot play).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,9 +242,17 @@ pub fn browser_kind() -> Option<BrowserKind> {
 /// still read as a fallback).
 ///
 /// Google Chrome: `~/.local/bin/chromedriver` (the official
-/// Chrome-for-Testing build), else PATH skipping the Ubuntu
-/// chromium-snap stub (it runs inside the snap sandbox and cannot
-/// see or launch the real Google Chrome).
+/// Chrome-for-Testing build), then the driver shipped with tvjp
+/// (`<exe-dir>/../lib/tvjp/chromedriver`, i.e. /usr/lib/tvjp/
+/// chromedriver from the .deb, `<prefix>/lib/tvjp/chromedriver`
+/// from `make install`), then `/usr/lib/tvjp/chromedriver`, else
+/// PATH skipping the Ubuntu chromium-snap stub (it runs inside the
+/// snap sandbox and cannot see or launch the real Google Chrome).
+/// The packaged driver is what makes the backend work for a user
+/// who never installed a driver of their own: before it, only the
+/// user-local `~/.local/bin` and PATH were searched, so another
+/// user got no chromedriver at all and the channel refresh (plus
+/// every web channel) failed.
 ///
 /// Chromium: the Ubuntu chromium-snap stub (`/usr/bin/chromedriver`,
 /// which execs the snap's own chromedriver) IS the right driver for
@@ -245,20 +260,27 @@ pub fn browser_kind() -> Option<BrowserKind> {
 /// `/snap/bin/chromium.chromedriver` next, then any chromedriver on
 /// PATH.
 pub fn chromedriver_binary() -> Option<String> {
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_ref().and_then(|p| p.parent());
     resolve_chromedriver_binary(
         browser_kind(),
         crate::config::env_var_fallback("TVJP_CHROMEDRIVER", "TV_VIEWER_CHROMEDRIVER").as_deref(),
         std::env::var_os("HOME").as_deref().map(Path::new),
+        exe_dir,
+        Path::new(SYSTEM_CHROMEDRIVER),
         std::env::var_os("PATH").as_deref(),
     )
 }
 
 /// Pure search logic for [`chromedriver_binary`], factored out for
-/// testing.
+/// testing (the exe dir and the system path are injectable so tests
+/// can use temporary directories instead of the real install).
 fn resolve_chromedriver_binary(
     kind: Option<BrowserKind>,
     env_override: Option<&str>,
     home: Option<&Path>,
+    exe_dir: Option<&Path>,
+    system: &Path,
     path_var: Option<&std::ffi::OsStr>,
 ) -> Option<String> {
     // 1. Explicit override (either browser).
@@ -284,7 +306,26 @@ fn resolve_chromedriver_binary(
                     return Some(p.to_string_lossy().into_owned());
                 }
             }
-            // 3. PATH, skipping the Ubuntu chromium-snap stub.
+            // 3. The driver shipped with tvjp:
+            // `<exe-dir>/../lib/tvjp/chromedriver` (the .deb puts it
+            // at /usr/lib/tvjp/, `make install` at
+            // `<prefix>/lib/tvjp/`), then the absolute system path.
+            // This is the step that makes the selenium-chrome backend
+            // work for a user who never installed a driver: the only
+            // system-wide chromedriver, /usr/bin/chromedriver, is the
+            // chromium-snap stub and is skipped for Chrome below.
+            // The stub check still applies here: a stub-shaped file
+            // is never accepted as a Chrome driver.
+            if let Some(dir) = exe_dir {
+                let p = dir.join("../lib/tvjp/chromedriver");
+                if p.is_file() && !is_snap_stub(&p) {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+            if system.is_file() && !is_snap_stub(system) {
+                return Some(system.to_string_lossy().into_owned());
+            }
+            // 4. PATH, skipping the Ubuntu chromium-snap stub.
             let path_var = path_var?;
             for dir in std::env::split_paths(path_var) {
                 let p = dir.join("chromedriver");
@@ -2909,6 +2950,8 @@ mod tests {
                     Some(BrowserKind::Chromium),
                     None,
                     None,
+                    None,
+                    Path::new("/nonexistent-system-chromedriver"),
                     Some(OsStr::new("/usr/bin"))
                 ),
                 Some("/usr/bin/chromedriver".to_string())
@@ -2920,6 +2963,8 @@ mod tests {
                 Some(BrowserKind::Chrome),
                 None,
                 Some(Path::new("/nonexistent-home")),
+                None,
+                Path::new("/nonexistent-system-chromedriver"),
                 Some(OsStr::new("/usr/bin"))
             ),
             None
@@ -2930,10 +2975,91 @@ mod tests {
                 Some(BrowserKind::Chromium),
                 Some("/custom/chromedriver"),
                 None,
+                None,
+                Path::new("/nonexistent-system-chromedriver"),
                 None
             ),
             Some("/custom/chromedriver".to_string())
         );
+    }
+
+    #[test]
+    fn chromedriver_search_packaged_driver() {
+        use std::ffi::OsStr;
+        // Scratch tree: <root>/bin (the exe dir) and
+        // <root>/lib/tvjp/chromedriver (the packaged driver, reached
+        // as <bin>/../lib/tvjp/chromedriver).
+        let root = std::env::temp_dir().join(format!(
+            "tvjp-chromedriver-test-packaged-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe_dir = root.join("bin");
+        let packaged = root.join("lib").join("tvjp").join("chromedriver");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+        std::fs::write(&packaged, "fake chromedriver").unwrap();
+        let no_system = root.join("no-such-system-chromedriver");
+        let expected_packaged = exe_dir
+            .join("../lib/tvjp/chromedriver")
+            .to_string_lossy()
+            .into_owned();
+        // Chrome: the packaged driver is found when the user has none.
+        assert_eq!(
+            resolve_chromedriver_binary(
+                Some(BrowserKind::Chrome),
+                None,
+                Some(Path::new("/nonexistent-home")),
+                Some(&exe_dir),
+                &no_system,
+                Some(OsStr::new("/usr/bin"))
+            ),
+            Some(expected_packaged)
+        );
+        // A user-local driver wins over the packaged one.
+        let home = root.join("home");
+        let user_driver = home.join(".local/bin/chromedriver");
+        std::fs::create_dir_all(user_driver.parent().unwrap()).unwrap();
+        std::fs::write(&user_driver, "user chromedriver").unwrap();
+        assert_eq!(
+            resolve_chromedriver_binary(
+                Some(BrowserKind::Chrome),
+                None,
+                Some(&home),
+                Some(&exe_dir),
+                &no_system,
+                Some(OsStr::new("/usr/bin"))
+            ),
+            Some(user_driver.to_string_lossy().into_owned())
+        );
+        // The absolute system path is used when the exe-relative one
+        // is absent.
+        let _ = std::fs::remove_file(&packaged);
+        assert_eq!(
+            resolve_chromedriver_binary(
+                Some(BrowserKind::Chrome),
+                None,
+                Some(Path::new("/nonexistent-home")),
+                Some(&exe_dir),
+                &user_driver,
+                Some(OsStr::new("/usr/bin"))
+            ),
+            Some(user_driver.to_string_lossy().into_owned())
+        );
+        // A stub-shaped file in the packaged location is skipped.
+        std::fs::write(&packaged, "#!/bin/sh\n# snap stub\n").unwrap();
+        assert_eq!(
+            resolve_chromedriver_binary(
+                Some(BrowserKind::Chrome),
+                None,
+                Some(Path::new("/nonexistent-home")),
+                Some(&exe_dir),
+                &no_system,
+                Some(OsStr::new("/usr/bin"))
+            ),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // NOTE: sync scripts run as a function body under WebDriver, so a

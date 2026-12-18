@@ -127,15 +127,17 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 ## deb パッケージ
 
 `scripts/build-deb.sh` でバイナリ deb を組み立てる
-(`tvjp_0.2.0-1_amd64.deb` と `tvjp-debug_0.2.0-1_all.deb` を `deb/` に作る。
+(`tvjp_0.2.0-2_amd64.deb` と `tvjp-debug_0.2.0-1_all.deb` を `deb/` に作る。
 deb ファイルは git 管理外)。PPA 向けのソースパッケージではなく、
 シンプルなバイナリ deb である。Rust の依存関係 (thirtyfour、eframe、
 tokio など) はビルド時に cargo が解決してバイナリに組み込むため、
 deb 化では個別のパッケージ化は不要。PPA をやることになったらそのときに
 ソースパッケージ化する (control ファイルの内容やファイル配置は流用できる)。
 
-- バージョン: Cargo.toml のバージョン (0.2.0) に Debian リビジョン -1
-  を付けたもの (0.2.0-1)。スクリプトが Cargo.toml から読む。
+- バージョン: Cargo.toml のバージョン (0.2.0) に Debian リビジョン -2
+  を付けたもの (0.2.0-2)。スクリプトが Cargo.toml から読む。
+  -1 から -2 への上げは chromedriver の同梱 (2026-12-19 の問題1の修正)。
+  アプリ本体のバージョンは 0.2.0 のまま。
 - ビルド: ubuntu-sub 上で `cargo build --workspace --release`。
   非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
   `export PATH="$HOME/.cargo/bin:$PATH"` する。バイナリは
@@ -154,9 +156,13 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
 - `tvjp` の内容:
   - `/usr/bin/tvjp` (バイナリ)、`/usr/bin/tv-viewer` (tvjp へのシンボリックリンク)
   - `/usr/lib/tvjp/libtv_player.so`
+  - `/usr/lib/tvjp/chromedriver` (Chrome for Testing のドライバ。別ユーザーでも
+    selenium-chrome バックエンドが使えるように同梱する。2026-12-19 の問題1の修正。
+    ビルド時に Chrome と同じメジャーバージョンであることをスクリプトが確認する)
   - `/usr/share/applications/tvjp.desktop`、`/usr/share/icons/hicolor/scalable/apps/tvjp.svg`
   - `/usr/share/tvjp/channels.toml` (既定の channels.toml。conffile にはしない)
   - `/usr/share/doc/tvjp/` に README.md、CHANGELOG.md、CC0-1.0.txt、copyright
+    (chromedriver の BSD-3-Clause を含む)
   - control: Depends は `google-chrome-stable | chromium-browser`。
     libav* (libavformat62、libavcodec62、libavdevice62、libswscale9、
     libswresample6、libavutil60) と gr-isdbt-jp は Suggests
@@ -184,6 +190,21 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
   (`src/config.rs` の `writable_config`。コピーに失敗した場合は
   警告ログを出して読み取り専用で継続し、クラッシュしない)。
   ヘッドレスモード (`--diagnostics` など) ではコピーしない。
+- 別ユーザーでの実行 (2026-12-19 の問題1): deb を入れただけでは、別ユーザーで
+  チャンネル更新ができなかった。原因は chromedriver が `~/.local/bin` の
+  ユーザー個人のものだけで、別ユーザーにはドライバが見つからず
+  selenium-chrome バックエンドが無効 (`--diagnostics` で `chromedriver: null`、
+  `selenium_chrome: false`) だったため。システム全体の chromedriver は
+  `/usr/bin/chromedriver` しかなく、これは Chromium snap のスタブで
+  Google Chrome 用には使えない。修正: deb と `make install` が
+  Chrome for Testing の chromedriver を同梱し (`/usr/lib/tvjp/chromedriver` /
+  `<prefix>/lib/tvjp/chromedriver`)、探索順に加えた。channels.toml 自体は
+  システム既定 (`/usr/share/tvjp/channels.toml`) から読め、初回コピーも
+  動くことを新規ユーザー相当 (HOME を空の一時ディレクトリ) のテストで確認。
+  なお channels.toml がどこにもない場合 (deb 未インストールなど)、
+  従来は GUI が stderr のエラーだけで無言終了していたが、2026-12-19 からは
+  理由と対処法を示す小さなウィンドウを出してから終了する
+  (`src/main.rs` の `missing_config_error`)。
 
 ## 起動方法
 
@@ -564,18 +585,28 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   (Chromium には Widevine CDM がないため DRM は再生できない)。
   実行環境が x86_64 であれば Google Chrome が使える。
 - **chromedriver はブラウザに合ったものを置くこと**。
-  Google Chrome 用は公式のものを `~/.local/bin` に置く。Ubuntu 26.04
+  Google Chrome 用は公式のものを使う。Ubuntu 26.04
   の `/usr/bin/chromedriver` は Chromium snap を呼び出すシェルスクリプト
   で、snap のサンドボックス内からは実 Chrome が見えずセッションを作れない
   (`no chrome binary at /usr/bin/google-chrome`)。公式の Chrome for
-  Testing から google-chrome と同じメジャーバージョン (159) のものを取って
-  `~/.local/bin/chromedriver` に置く。パッチ番号は完全一致しなくてよい
+  Testing から google-chrome と同じメジャーバージョン (159) のものを取る。
+  パッチ番号は完全一致しなくてよい
   (実績: Chrome 159.0.8154.58 に対し chromedriver 159.0.8154.59 で動作)。
   tvjp は Google Chrome 用には `TVJP_CHROMEDRIVER` (旧 `TV_VIEWER_CHROMEDRIVER` も読む) →
-  `~/.local/bin/chromedriver` → PATH の順で探し、snap のスタブは PATH
-  上にあっても使わない。Chromium 用には snap のスタブ
+  `~/.local/bin/chromedriver` → `<実行ファイルのディレクトリ>/../lib/tvjp/chromedriver`
+  → `/usr/lib/tvjp/chromedriver` → PATH の順で探し、snap のスタブは PATH
+  上にあっても使わない (同梱パスにスタブ状のファイルがあっても使わない)。
+  Chromium 用には snap のスタブ
   (`/usr/bin/chromedriver`、snap の chromedriver を呼ぶ) が正しい
   ドライバなので、こちらを優先して使う。
+  deb パッケージと `make install` は chromedriver を同梱する
+  (`/usr/lib/tvjp/chromedriver` / `<prefix>/lib/tvjp/chromedriver`)。
+  これがないと、ドライバを `~/.local/bin` に入れたユーザー以外は
+  selenium-chrome バックエンドが使えず、Web チャンネルもチャンネル更新も
+  動かない (2026-12-19 の問題1)。同梱のドライバは deb ビルド時の
+  Chrome と同じメジャーバージョンであること (build-deb.sh が確認する)。
+  Chrome が apt で新しいメジャーに上がった場合は、deb を作り直すか、
+  `~/.local/bin/chromedriver` に合うバージョンを置くこと (ユーザー側が優先される)。
   (入手例: `curl -sL -o /tmp/cd.zip
   https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
   && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)

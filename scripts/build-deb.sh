@@ -45,7 +45,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 VERSION="$(grep -m1 '^version' "$REPO/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/')"
 [ -n "$VERSION" ] || { echo "error: cannot read version from Cargo.toml" >&2; exit 1; }
-DEB_VERSION="$VERSION-1"
+DEB_VERSION="$VERSION-2"
 MAINTAINER="zeroshiki-muse <368982255+zeroshiki-muse@users.noreply.github.com>"
 HOMEPAGE="https://github.com/zeroshiki-muse/tvjp"
 
@@ -71,6 +71,25 @@ BIN="$REPO/target/release/tvjp"
 LIB="$REPO/target/release/libtv_player.so"
 [ -x "$BIN" ] || { echo "error: $BIN not found (run without --skip-build)" >&2; exit 1; }
 [ -f "$LIB" ] || { echo "error: $LIB not found (cargo build --workspace is required)" >&2; exit 1; }
+# chromedriver shipped as /usr/lib/tvjp/chromedriver: without it, only
+# the user who installed a driver in ~/.local/bin can use web channels
+# or the channel refresh (see SPEC.md). Override with
+# CHROMEDRIVER=/path/to/chromedriver.
+CHROMEDRIVER="${CHROMEDRIVER:-$HOME/.local/bin/chromedriver}"
+[ -x "$CHROMEDRIVER" ] || { echo "error: chromedriver not found at $CHROMEDRIVER (the .deb must ship one; set CHROMEDRIVER=/path/to/chromedriver)" >&2; exit 1; }
+# The driver must match the installed Chrome's major version, or
+# sessions fail to start. (Patch numbers need not match exactly.)
+if [ -x /opt/google/chrome/chrome ]; then
+	chrome_major="$(/opt/google/chrome/chrome --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | cut -d. -f1)"
+	driver_major="$("$CHROMEDRIVER" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | cut -d. -f1)"
+	if [ "$chrome_major" != "$driver_major" ]; then
+		echo "error: chromedriver major $driver_major does not match google-chrome major $chrome_major" >&2
+		exit 1
+	fi
+	echo "   chromedriver $driver_major matches google-chrome $chrome_major"
+else
+	echo "note: google-chrome not installed, skipping chromedriver version check"
+fi
 
 echo "-- check: no personal paths in the binaries"
 # NOTE: count-based, not `grep -q`: with `set -o pipefail`, `grep -q`
@@ -90,6 +109,13 @@ if [ "$lib_home_count" -gt 0 ]; then
     exit 1
 fi
 echo "   ok: no /home/... strings in tvjp / libtv_player.so"
+driver_home_count="$(strings "$CHROMEDRIVER" | grep -c "/home/" || true)"
+if [ "$driver_home_count" -gt 0 ]; then
+	echo "error: $CHROMEDRIVER still contains /home/... strings ($driver_home_count)" >&2
+	strings "$CHROMEDRIVER" | grep "/home/" | sort -u | head -5 >&2
+	exit 1
+fi
+echo "   ok: no /home/... strings in chromedriver"
 
 mkdir -p "$OUT"
 STAGE_TVJP="$OUT/stage-tvjp"
@@ -101,6 +127,7 @@ echo "-- stage tvjp"
 install -Dm755 "$BIN" "$STAGE_TVJP/usr/bin/tvjp"
 ln -s tvjp "$STAGE_TVJP/usr/bin/tv-viewer"
 install -Dm755 "$LIB" "$STAGE_TVJP/usr/lib/tvjp/libtv_player.so"
+install -Dm755 "$CHROMEDRIVER" "$STAGE_TVJP/usr/lib/tvjp/chromedriver"
 install -Dm644 "$REPO/tvjp.desktop" "$STAGE_TVJP/usr/share/applications/tvjp.desktop"
 install -Dm644 "$REPO/assets/tvjp.svg" "$STAGE_TVJP/usr/share/icons/hicolor/scalable/apps/tvjp.svg"
 install -Dm644 "$REPO/channels.toml" "$STAGE_TVJP/usr/share/tvjp/channels.toml"
@@ -126,6 +153,11 @@ Description: TV viewer for Japanese 1seg and internet channels
  .
  1seg playback needs the suggested FFmpeg libraries and gr-isdbt-jp;
  without them the application still starts and web channels work.
+ .
+ The ChromeDriver matching the installed Google Chrome is bundled
+ as /usr/lib/tvjp/chromedriver, so web channels and the channel
+ refresh work for every user (a per-user driver in ~/.local/bin
+ still takes precedence).
 EOF
 
 cat > "$STAGE_TVJP/DEBIAN/copyright" <<EOF
@@ -145,6 +177,41 @@ License: CC0-1.0
  libraries (LGPL) at run time through dlopen; those libraries are
  not shipped in this package. 1seg reception uses rx1seg from the
  separate gr-isdbt-jp package (GPL), run as its own process.
+
+Files: usr/lib/tvjp/chromedriver
+Copyright: 2015 The Chromium Authors
+License: BSD-3-Clause
+ The Chrome-for-Testing chromedriver binary, shipped so the
+ selenium-chrome backend (web channels, channel refresh) works for
+ every user without a per-user driver install. Source:
+ https://googlechromelabs.github.io/chrome-for-testing/
+ .
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ .
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+ 3. Neither the name of Google LLC nor the names of its contributors
+    may be used to endorse or promote products derived from this
+    software without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+ BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.
 
 Files: debian/*
 Copyright: 2026 zeroshiki-muse

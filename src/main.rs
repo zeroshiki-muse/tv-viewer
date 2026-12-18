@@ -224,8 +224,14 @@ fn main() -> Result<()> {
     }
 
     // GUI mode.
-    let cfg_path = Config::find_config(channels_arg.as_deref())
-        .context("channels.toml not found (use --channels)")?;
+    // No channels.toml anywhere: do not just exit with a stderr
+    // error (a desktop launch shows nothing, so the user only sees
+    // "no channels"). Show the reason and the remedies in a small
+    // window instead, then exit nonzero.
+    let cfg_path = match Config::find_config(channels_arg.as_deref()) {
+        Some(p) => p,
+        None => return missing_config_error(),
+    };
     // When the system default (/usr/share/tvjp/channels.toml) is the
     // one found, copy it to ~/tvjp/channels.toml on first use: the
     // system file is read-only, and the GUI writes back to it
@@ -366,6 +372,65 @@ fn is_winit_teardown_panic(payload: &Box<dyn std::any::Any + Send>) -> bool {
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_default();
     msg.contains("TranslateCoordinates") || msg.contains("GetGeometry")
+}
+
+/// Minimal eframe app for the "no channels.toml" startup failure:
+/// a heading, the reason, and the remedies, with a close button.
+/// (The main GUI cannot start without a config at all.)
+struct MissingConfigApp {
+    message: String,
+}
+
+impl eframe::App for MissingConfigApp {
+    // This eframe's `App` takes `ui` (the central panel's Ui is
+    // handed in; there is no `update` to override).
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
+        ui.heading("TVJP — channels.toml が見つかりません");
+        ui.add_space(8.0);
+        ui.label(&self.message);
+        ui.add_space(12.0);
+        if ui.button("閉じる").clicked() {
+            ui.ctx()
+                .send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+        }
+    }
+}
+
+/// Show the "no channels.toml" error window, then fail: the window
+/// is the error report for a desktop launch (stderr alone is
+/// invisible there). The winit teardown race is handled the same
+/// way as in the main GUI path.
+fn missing_config_error() -> Result<()> {
+    let message = "チャンネル設定ファイル (channels.toml) が見つからないため、TVJP を起動できませんでした。\n\n対処法:\n• deb パッケージでインストールした場合は、deb を入れ直してください (設定の既定は /usr/share/tvjp/channels.toml です)。\n• リポジトリから実行する場合は、channels.toml のあるディレクトリで起動するか、--channels <パス> を指定してください。\n• チャンネル更新ボタンも、設定ファイルがないと使えません。";
+    log::error!("channels.toml not found (use --channels)");
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([560.0, 320.0])
+            .with_title("TVJP — channels.toml が見つかりません"),
+        ..Default::default()
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eframe::run_native(
+            "tvjp",
+            options,
+            Box::new(move |_cc| {
+                Ok(Box::new(MissingConfigApp {
+                    message: message.to_string(),
+                }) as Box<dyn eframe::App>)
+            }),
+        )
+    }));
+    match result {
+        Ok(r) => {
+            let _ = r;
+        }
+        Err(payload) => {
+            if !is_winit_teardown_panic(&payload) {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+    anyhow::bail!("channels.toml not found (use --channels)")
 }
 
 fn print_help() {

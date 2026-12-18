@@ -30,8 +30,12 @@
 # The Widevine CDM is NOT copied at install time: install-cef leaves a
 # symlink to Chrome's WidevineCdm instead (falling back to the copy
 # staged in target/release/ by bundle_cef.sh when Chrome has none).
-# chromedriver (for the selenium-chrome backend) is NOT installed here;
-# install it separately (see the README).
+# chromedriver (for the selenium-chrome backend) is installed to
+# $(PREFIX)/lib/tvjp/chromedriver when a matching one is found
+# (CHROMEDRIVER, default ~/.local/bin/chromedriver); the app searches
+# that path for every user, so web channels and the channel refresh
+# work without a per-user driver install. If none is found, install
+# only warns (see the README for a download example).
 #
 # channels.toml is installed next to the binary (one of the locations
 # the app searches). The installed channels.toml is shared with
@@ -57,6 +61,11 @@ DESTDIR ?=
 #   make install FEATURES=cef         # + CEF fallback backend
 #   make install FEATURES="cef servo" # + CEF and Servo fallbacks
 FEATURES ?=
+
+# chromedriver source for `make install` (copied to $(LIBDIR)/chromedriver).
+# Override with CHROMEDRIVER=/path/to/chromedriver; it must match the
+# installed Google Chrome's major version.
+CHROMEDRIVER ?= $(HOME)/.local/bin/chromedriver
 
 BINDIR  = $(DESTDIR)$(PREFIX)/bin
 LIBDIR  = $(DESTDIR)$(PREFIX)/lib/tvjp
@@ -104,6 +113,16 @@ install: build check $(if $(findstring cef,$(FEATURES)),install-cef)
 	else \
 		echo "error: libtv_player.so not built (cargo build --workspace --release should build it)"; \
 		exit 1; \
+	fi
+	# chromedriver for the selenium-chrome backend (web channels,
+	# channel refresh): installed next to libtv_player.so, one of the
+	# paths the app searches. Without it, only the user who installed
+	# a driver in ~/.local/bin can use web channels.
+	@if [ -f "$(CHROMEDRIVER)" ]; then \
+		install -Dm755 "$(CHROMEDRIVER)" $(LIBDIR)/chromedriver; \
+		echo "installed chromedriver to $(LIBDIR)/chromedriver"; \
+	else \
+		echo "note: no chromedriver found at $(CHROMEDRIVER) (web channels and channel refresh need one; see README)"; \
 	fi
 	install -Dm644 $(BIN).desktop $(APPDIR)/$(BIN).desktop
 	install -Dm644 assets/$(BIN).svg $(ICONDIR)/$(BIN).svg
@@ -154,6 +173,7 @@ uninstall:
 	rm -f $(BINDIR)/$(BIN)
 	rm -f $(BINDIR)/tv-viewer
 	rm -f $(LIBDIR)/libtv_player.so
+	rm -f $(LIBDIR)/chromedriver
 	-rmdir $(LIBDIR) 2>/dev/null || true
 	rm -f $(APPDIR)/$(BIN).desktop
 	rm -f $(APPDIR)/tv-viewer.desktop
