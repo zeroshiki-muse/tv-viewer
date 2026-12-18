@@ -477,7 +477,7 @@ genre = "スポーツ"
 
 # Rチャンネル TV age-restricted channels (genreId 14,
 # その他（年齢制限）, rating R15+), from the backend API
-# the TV page itself loads. Listed only: tv-viewer does
+# the TV page itself loads. Listed only: tvjp does
 # not play age-restricted content itself.
 
 [[web]]

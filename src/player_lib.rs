@@ -13,12 +13,15 @@
 //! the app still starts and Web channels keep working.
 //!
 //! Search order for the library:
-//!   1. `TV_VIEWER_PLAYER_LIB` if set (explicit path; no fallback).
+//!   1. `TVJP_PLAYER_LIB` if set (explicit path; no fallback; the
+//!      old `TV_VIEWER_PLAYER_LIB` is still read as a fallback).
 //!   2. Next to the executable (`<exe-dir>/libtv_player.so`).
-//!   3. `<exe-dir>/../lib/tv-viewer/libtv_player.so` (the `make install`
-//!      location for PREFIX installs, e.g. `~/.local`).
-//!   4. `/usr/lib/tv-viewer/libtv_player.so`.
-//!   5. `/usr/local/lib/tv-viewer/libtv_player.so`.
+//!   3. `<exe-dir>/../lib/tvjp/libtv_player.so` (the `make install`
+//!      location for PREFIX installs, e.g. `~/.local`), then the
+//!      old `<exe-dir>/../lib/tv-viewer/libtv_player.so`.
+//!   4. `/usr/lib/tvjp/libtv_player.so`, then `/usr/lib/tv-viewer/libtv_player.so`.
+//!   5. `/usr/local/lib/tvjp/libtv_player.so`, then
+//!      `/usr/local/lib/tv-viewer/libtv_player.so`.
 //!
 //! The C ABI is versioned (`tv_player_abi_version`); a library whose
 //! version differs is refused. `TvPlayerCallbacks` and `TvPlayerStats`
@@ -223,9 +226,12 @@ fn find_candidates(exe_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dir) = exe_dir {
         out.push(dir.join(LIB_FILE_NAME));
+        out.push(dir.join("..").join("lib").join("tvjp").join(LIB_FILE_NAME));
         out.push(dir.join("..").join("lib").join("tv-viewer").join(LIB_FILE_NAME));
     }
+    out.push(PathBuf::from("/usr/lib/tvjp").join(LIB_FILE_NAME));
     out.push(PathBuf::from("/usr/lib/tv-viewer").join(LIB_FILE_NAME));
+    out.push(PathBuf::from("/usr/local/lib/tvjp").join(LIB_FILE_NAME));
     out.push(PathBuf::from("/usr/local/lib/tv-viewer").join(LIB_FILE_NAME));
     out
 }
@@ -280,12 +286,20 @@ fn try_load(path: &Path) -> Result<PlayerLib, String> {
 fn load_inner() -> Result<Arc<PlayerLib>, String> {
     // Explicit override: no fallback, so tests can force the
     // library-missing path.
-    if let Ok(p) = std::env::var("TV_VIEWER_PLAYER_LIB") {
-        if !p.is_empty() {
-            return try_load(Path::new(&p))
-                .map(Arc::new)
-                .map_err(|e| format!("TV_VIEWER_PLAYER_LIB={p}: {e}"));
-        }
+    let override_lib = std::env::var("TVJP_PLAYER_LIB")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(|v| ("TVJP_PLAYER_LIB", v))
+        .or_else(|| {
+            std::env::var("TV_VIEWER_PLAYER_LIB")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|v| ("TV_VIEWER_PLAYER_LIB", v))
+        });
+    if let Some((name, p)) = override_lib {
+        return try_load(Path::new(&p))
+            .map(Arc::new)
+            .map_err(|e| format!("{name}={p}: {e}"));
     }
     let exe_dir = std::env::current_exe()
         .ok()
@@ -331,9 +345,17 @@ mod tests {
         assert_eq!(c[0], exe.join(LIB_FILE_NAME));
         assert_eq!(
             c[1],
+            exe.join("..").join("lib").join("tvjp").join(LIB_FILE_NAME)
+        );
+        assert_eq!(
+            c[2],
             exe.join("..").join("lib").join("tv-viewer").join(LIB_FILE_NAME)
         );
+        assert!(c.iter().any(|p| p == Path::new("/usr/lib/tvjp/libtv_player.so")));
         assert!(c.iter().any(|p| p == Path::new("/usr/lib/tv-viewer/libtv_player.so")));
+        assert!(c
+            .iter()
+            .any(|p| p == Path::new("/usr/local/lib/tvjp/libtv_player.so")));
         assert!(c
             .iter()
             .any(|p| p == Path::new("/usr/local/lib/tv-viewer/libtv_player.so")));

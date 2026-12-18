@@ -1,4 +1,13 @@
-# CHANGELOG — tv-viewer 開発の経緯
+# CHANGELOG — TVJP 開発の経緯
+
+## tvjp へのリネーム (2026-12-18)
+
+- プロジェクト名・コマンド名を tv-viewer から tvjp に変更。ソフトウェア表示名は「TVJP - Television Viewer for Japanese Programs」(README、--help、ウィンドウタイトル、.desktop の Name)。リポジトリも zeroshiki-muse/tv-viewer から zeroshiki-muse/tvjp にリネーム (GitHub API PATCH /repos。旧 URL はリダイレクトされる)。ローカルの作業ディレクトリも ~/tv-viewer から ~/tvjp に移動。
+- 環境変数は TVJP_* にリネームし、旧 TV_VIEWER_* もフォールバックとして読む (TVJP_CHROME / TV_VIEWER_CHROME、TVJP_CHROMEDRIVER / TV_VIEWER_CHROMEDRIVER、TVJP_PLAYER_LIB / TV_VIEWER_PLAYER_LIB、TVJP_FULL_DRM_TEST / TV_VIEWER_FULL_DRM_TEST、TVJP_SERVOSHELL / TV_VIEWER_SERVOSHELL)。既存の設定は壊れない。新変数が読まれることは TVJP_PLAYER_LIB=/nonexistent での --play-file エラーで確認し、旧変数のフォールバックは TV_VIEWER_CHROMEDRIVER での DRM テスト・GUI テストで確認した。
+- プロファイル/キャッシュパスは ~/.cache/tvjp/chrome、~/snap/chromium/common/tvjp-chrome、~/.cache/tvjp/cef に変更。ただし旧パス (~/.cache/tv-viewer/chrome 等) が存在し新パスがない場合は旧パスを使い続けるため、NHK ONE のログイン等の Cookie は引き継がれる。libtv_player.so の検索順も新パス (lib/tvjp/) を優先し、旧パス (lib/tv-viewer/) もフォールバックとして探す。GUI テストで Chrome の --user-data-dir が旧プロファイル (~/.cache/tv-viewer/chrome) になっていることを確認した。
+- make install はバイナリ tvjp を入れ、互換性のために旧コマンド名 tv-viewer は tvjp へのシンボリックリンクとして残す。旧 .desktop / アイコン / lib/tv-viewer/ はインストール時に削除する。インストール済み channels.toml は保持される。
+- 検証: `cargo build --workspace --release` 成功 (バイナリ 41,936,592 バイト)。`cargo test --workspace --release` は 38 passed (tvjp 36 + tv-player 2)、0 failed。録画 ch27 TS ヘッドレス復号は 424 フレーム。DRM 軽量化テスト PASS (105.79 秒)。GUI (Xvfb :98): ウィンドウタイトルが「TVJP - Television Viewer for Japanese Programs」、TVer 日テレ系が Chrome で開始、1seg ch27 がライブ再生 (●ロック)。終了はいずれもクリーンで chromedriver / Chrome / rx1seg の残存なし。
+
 
 ## 既知の問題の修正 (2026-12-18)
 

@@ -1,4 +1,4 @@
-# tv-viewer — License notice
+# TVJP — License notice
 
 ## Summary
 

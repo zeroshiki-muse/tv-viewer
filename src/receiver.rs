@@ -70,7 +70,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 /// 3. Relative to the executable: `<repo>/../gr-isdbt-jp/build/apps/rx1seg`
 ///    and `<repo>/gr-isdbt-jp/build/apps/rx1seg`, where `<repo>` is the
 ///    repository root derived from the executable path
-///    (`<repo>/target/{release,debug}/tv-viewer`). This covers the layout
+///    (`<repo>/target/{release,debug}/tvjp`). This covers the layout
 ///    where the two repositories sit side by side.
 /// 4. Relative to the current working directory:
 ///    `gr-isdbt-jp/build/apps/rx1seg` and `../gr-isdbt-jp/build/apps/rx1seg`.
@@ -184,7 +184,7 @@ impl Receiver for Rx1segReceiver {
         let rx1seg = find_rx1seg().context("rx1seg not found")?;
         self.counter += 1;
         let fifo = std::env::temp_dir().join(format!(
-            "tv-viewer-{}-{}.fifo",
+            "tvjp-{}-{}.fifo",
             std::process::id(),
             self.counter
         ));

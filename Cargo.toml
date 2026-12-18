@@ -16,7 +16,7 @@
 members = [".", "player"]
 
 [package]
-name = "tv-viewer"
+name = "tvjp"
 version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"
@@ -44,7 +44,7 @@ log = "0.4"
 env_logger = "0.11"
 # Selenium / WebDriver (real Google Chrome for DRM services).
 thirtyfour = "0.38"
-# kill(2) / signal(2) for ending the Chrome tv-viewer opened (see chrome.rs).
+# kill(2) / signal(2) for ending the Chrome tvjp opened (see chrome.rs).
 libc = "0.2"
 # dlopen for the 1seg player library (see player_lib.rs).
 libloading = "0.8"

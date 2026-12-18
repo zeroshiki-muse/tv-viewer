@@ -191,7 +191,7 @@ impl ViewerApp {
             first_video_pts: None,
             last_shown_pts: None,
             audio_fwd_samples: 0,
-            chunk_csv: std::fs::File::create("/tmp/tv-viewer-audio-chunks.csv").ok().map(
+            chunk_csv: std::fs::File::create("/tmp/tvjp-audio-chunks.csv").ok().map(
                 |f| {
                     use std::io::Write;
                     let mut w = std::io::BufWriter::new(f);
@@ -1170,7 +1170,7 @@ impl eframe::App for ViewerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // A termination signal (SIGTERM/SIGINT/SIGHUP) asked for a
         // graceful exit: close the viewport so Drop runs and the
-        // Chrome tv-viewer opened is terminated instead of
+        // Chrome tvjp opened is terminated instead of
         // orphaned. (SIGKILL cannot be caught.)
         if crate::shutdown_requested() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

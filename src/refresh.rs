@@ -77,7 +77,7 @@ pub fn run_refresh(config_path: &Path) -> RefreshResult {
 fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
     let text = std::fs::read_to_string(config_path)
         .with_context(|| format!("cannot read {}", config_path.display()))?;
-    let profile = std::env::temp_dir().join("tv-viewer-chrome-refresh");
+    let profile = std::env::temp_dir().join("tvjp-chrome-refresh");
     let _ = std::fs::remove_dir_all(&profile);
     // Headless: the refresh only fetches data, so no browser window
     // must pop onto the user's desktop.
@@ -320,14 +320,14 @@ fn refresh_abema(backend: &mut ChromeBackend) -> Result<(String, usize)> {
 /// is not re-queried on every launch.
 const WIKIPEDIA_API: &str = "https://ja.wikipedia.org/w/api.php";
 const WIKIPEDIA_UA: &str =
-    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; anime genre check)";
+    "tvjp/0.2 (https://github.com/zeroshiki-muse/tvjp; anime genre check)";
 
 /// User-Agent for the Rチャンネル TV channels API (the backend API
 /// the TV page itself loads). A project UA, not a browser spoof.
 /// ASCII-only: a non-ASCII UA made ureq fail the request with
 /// "failed to parse header value".
 const RCHANNEL_API_UA: &str =
-    "tv-viewer/0.2 (https://github.com/zeroshiki-muse/tv-viewer; R-channel channel list)";
+    "tvjp/0.2 (https://github.com/zeroshiki-muse/tvjp; R-channel channel list)";
 
 /// Parse a MediaWiki API response (query.pages) and report whether
 /// any returned page's wikitext contains an anime infobox
@@ -487,7 +487,7 @@ fn genre_name(name: &str) -> (Option<&'static str>, String) {
 /// genres. All-ages channels (genreId != 14) get entries in their
 /// API genre; age-restricted channels (genreId 14, "その他（年齢制限）",
 /// rating R15+) get entries in 年齢制限. Age-restricted entries are
-/// LISTED only: tv-viewer does not play age-restricted content
+/// LISTED only: tvjp does not play age-restricted content
 /// itself. The TV page is still opened (its tile count is reported)
 /// because the page's genre tabs confirm the genre list.
 /// Returns (channels.toml entries text, program-tile count).
@@ -617,7 +617,7 @@ fn toml_str(s: &str) -> String {
     out
 }
 
-/// Map an Rチャンネル backend-API genreId to a tv-viewer genre.
+/// Map an Rチャンネル backend-API genreId to a tvjp genre.
 /// The API's genre names (genreName): 1 ニュース／報道, 2 スポーツ,
 /// 3 情報／ワイドショー, 4 ドラマ, 5 音楽, 6 バラエティ, 7 映画,
 /// 8 アニメ／特撮, 9 ドキュメンタリー／教養, 11 趣味／教育,
@@ -625,7 +625,7 @@ fn toml_str(s: &str) -> String {
 /// 総合. Merged / renamed 2026-12-17: 3 情報／ワイドショー and
 /// 6 バラエティ -> 情報, 7 映画 -> ドラマ, 9 ドキュメンタリー／教養
 /// -> 教養, 11 趣味／教育 -> 趣味, 13 キッズ -> アニメ.
-/// (アニメ／特撮 -> アニメ: tv-viewer has no 特撮 genre.)
+/// (アニメ／特撮 -> アニメ: tvjp has no 特撮 genre.)
 fn rchannel_genre(genre_id: u64) -> &'static str {
     match genre_id {
         1 => "ニュース",
@@ -697,7 +697,7 @@ fn rchannel_all_ages_entries(json: &str) -> Result<String> {
 /// channel's canonical `?channel=<id>` link (the `id` is the
 /// `?channel=` value: e.g. ウェザーニュースLiVE id 45 is
 /// `?channel=45`, logo order 107). Entries are LISTED only:
-/// tv-viewer does not play age-restricted content itself (the
+/// tvjp does not play age-restricted content itself (the
 /// channel page opens in Chrome, where the site's own age gate
 /// applies). Pure function of the JSON, so it is unit-testable.
 fn rchannel_age_entries(json: &str) -> Result<String> {
@@ -719,7 +719,7 @@ fn rchannel_age_entries(json: &str) -> Result<String> {
     let mut entries = String::new();
     entries.push_str("# Rチャンネル TV age-restricted channels (genreId 14,\n");
     entries.push_str("# その他（年齢制限）, rating R15+), from the backend API\n");
-    entries.push_str("# the TV page itself loads. Listed only: tv-viewer does\n");
+    entries.push_str("# the TV page itself loads. Listed only: tvjp does\n");
     entries.push_str("# not play age-restricted content itself.\n");
     entries.push('\n');
     for c in chans {
@@ -1456,7 +1456,7 @@ mod tests {
 
     #[test]
     fn rchannel_genre_mapping() {
-        // API genreId -> tv-viewer genre (genreName in parentheses).
+        // API genreId -> tvjp genre (genreName in parentheses).
         assert_eq!(rchannel_genre(1), "ニュース"); // ニュース／報道
         assert_eq!(rchannel_genre(2), "スポーツ");
         assert_eq!(rchannel_genre(3), "情報"); // 情報／ワイドショー
@@ -1552,7 +1552,7 @@ mod tests {
             crate::chrome::available(),
             "selenium-chrome backend unavailable"
         );
-        let profile = std::env::temp_dir().join("tv-viewer-chrome-refresh-yt");
+        let profile = std::env::temp_dir().join("tvjp-chrome-refresh-yt");
         let _ = std::fs::remove_dir_all(&profile);
         let mut backend =
             ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");

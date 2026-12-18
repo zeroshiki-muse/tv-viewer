@@ -4,14 +4,14 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=tv-viewer
+Name=TVJP - Television Viewer for Japanese Programs
 Name[ja]=テレビビューア
 GenericName=1seg and internet TV viewer
 GenericName[ja]=1seg・インターネットTVビューア
 Comment=1seg (ISDB-T) and internet TV viewer
 Comment[ja]=1seg放送とインターネットTVを視聴するアプリ
-Exec=tv-viewer
-Icon=tv-viewer
+Exec=tvjp
+Icon=tvjp
 Terminal=false
 Categories=AudioVideo;Video;Player;TV;
 Keywords=TV;television;1seg;ISDB-T;streaming;

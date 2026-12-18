@@ -18,6 +18,28 @@ use crate::audio::AudioMode;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Read an environment variable under its new `TVJP_*` name, falling
+/// back to the old `TV_VIEWER_*` name so settings made before the
+/// 2026-12-18 rename (tv-viewer -> tvjp) keep working.
+pub fn env_var_fallback(new: &str, old: &str) -> Option<String> {
+    std::env::var(new)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var(old).ok().filter(|v| !v.is_empty()))
+}
+
+/// Prefer the new path (under `tvjp`), but keep using the old
+/// `tv-viewer` path when it already exists and the new one does not,
+/// so profiles/cookies created before the rename are not lost
+/// (e.g. the NHK ONE login in the Chrome profile).
+pub fn prefer_new_path(new: PathBuf, old: PathBuf) -> PathBuf {
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Channel {
     pub id: String,
@@ -187,8 +209,8 @@ impl Config {
     }
 
     /// Where channels.toml lives: --channels arg, ./channels.toml,
-    /// ~/tv-viewer/channels.toml (or ~/isdbt-viewer/channels.toml for
-    /// the old name), or next to the executable.
+    /// ~/tvjp/channels.toml (or ~/tv-viewer/channels.toml for the old
+    /// name, or ~/isdbt-viewer/channels.toml), or next to the executable.
     pub fn find_config(arg: Option<&str>) -> Option<PathBuf> {
         if let Some(p) = arg {
             let p = PathBuf::from(p);
@@ -201,7 +223,7 @@ impl Config {
             return Some(cwd);
         }
         if let Ok(home) = std::env::var("HOME") {
-            for name in ["tv-viewer/channels.toml", "isdbt-viewer/channels.toml"] {
+            for name in ["tvjp/channels.toml", "tv-viewer/channels.toml", "isdbt-viewer/channels.toml"] {
                 let p = PathBuf::from(&home).join(name);
                 if p.exists() {
                     return Some(p);

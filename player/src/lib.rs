@@ -6,9 +6,9 @@
 //
 //! tv-player: 1seg / TS demux + decode as a dynamically loaded library.
 //!
-//! The main tv-viewer binary does NOT link FFmpeg. It loads this library
+//! The main tvjp binary does NOT link FFmpeg. It loads this library
 //! with dlopen only when 1seg playback is needed; when FFmpeg is absent
-//! the library fails to load and tv-viewer still starts (Web channels
+//! the library fails to load and tvjp still starts (Web channels
 //! keep working, 1seg is reported unavailable).
 //!
 //! Interface: a small C ABI (see `TvPlayerCallbacks`). Video frames and

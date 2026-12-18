@@ -23,9 +23,9 @@ use crate::web;
 ///
 /// Why a child process, not the `servo` crate: embedding the crate
 /// would build Servo (including SpiderMonkey, ~165 MB of C++) as part
-/// of tv-viewer — hours on this class of machine — and the embedding
+/// of tvjp — hours on this class of machine — and the embedding
 /// API still changes every monthly release. The prebuilt servoshell
-/// nightly is a single binary; tv-viewer spawns it with the channel
+/// nightly is a single binary; tvjp spawns it with the channel
 /// URL, the same shape as the selenium-chrome backend spawns Chrome.
 ///
 /// What plays (verified 2026-12-15 with the servoshell nightly,
@@ -52,18 +52,19 @@ use crate::web;
 /// uses servoshell's `-u` flag; only full literal strings and the
 /// `iphone-safari` constant apply — the engine-derived presets
 /// (`windows-chrome`, `android-chrome`) need servoshell's own UA,
-/// which tv-viewer does not know without launching it, so they warn
+/// which tvjp does not know without launching it, so they warn
 /// and are ignored (see [`resolve_user_agent`]).
 
 /// Search order for the servoshell binary:
-/// `TV_VIEWER_SERVOSHELL` env override -> `~/.local/bin/servoshell`
+/// `TVJP_SERVOSHELL` env override (the old `TV_VIEWER_SERVOSHELL` is
+/// still read as a fallback) -> `~/.local/bin/servoshell`
 /// -> `~/.local/share/servo/servo/servoshell` (where the nightly
 /// tarball extracts) -> `servoshell` on PATH.
 pub fn servoshell_binary() -> Option<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let path = std::env::var_os("PATH");
     resolve_servoshell_binary(
-        std::env::var("TV_VIEWER_SERVOSHELL").ok().as_deref(),
+        crate::config::env_var_fallback("TVJP_SERVOSHELL", "TV_VIEWER_SERVOSHELL").as_deref(),
         home.as_deref(),
         path.as_deref(),
     )
@@ -124,7 +125,7 @@ fn parse_version_output(text: &str) -> Option<String> {
 /// flag. Only full literal strings and the `iphone-safari` constant
 /// apply (both are complete UA strings). The engine-derived presets
 /// (`windows-chrome`, `android-chrome`) warn and are ignored: they
-/// are derived from the engine's own UA, and tv-viewer does not know
+/// are derived from the engine's own UA, and tvjp does not know
 /// servoshell's UA without launching it.
 pub fn resolve_user_agent(spec: &str) -> Option<String> {
     if spec == web::UA_PRESET_IPHONE_SAFARI {
@@ -161,7 +162,7 @@ impl ServoBackend {
     pub fn start(url: &str, user_agent: Option<&str>) -> Result<Self> {
         let binary = servoshell_binary().context(
             "servo backend unavailable: no servoshell binary found \
-             (TV_VIEWER_SERVOSHELL, ~/.local/bin/servoshell, \
+             (TVJP_SERVOSHELL, ~/.local/bin/servoshell, \
              ~/.local/share/servo/servo/servoshell, or PATH; \
              see README for the nightly download)",
         )?;
@@ -287,7 +288,7 @@ mod tests {
     use std::fs;
 
     fn test_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tv-viewer-servo-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("tvjp-servo-test-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

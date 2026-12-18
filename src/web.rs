@@ -294,12 +294,19 @@ pub fn cef_dir() -> Option<PathBuf> {
 }
 
 /// CEF profile (cookies, local storage, logins) directory.
+/// When the old tv-viewer profile exists and the new tvjp one does
+/// not, the old one is used instead, so cookies made before the
+/// rename are kept.
 #[cfg(feature = "cef")]
 fn cache_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".cache/tv-viewer/cef");
+        let home = PathBuf::from(home);
+        return crate::config::prefer_new_path(
+            home.join(".cache/tvjp/cef"),
+            home.join(".cache/tv-viewer/cef"),
+        );
     }
-    std::env::temp_dir().join("tv-viewer-cef")
+    std::env::temp_dir().join("tvjp-cef")
 }
 
 /// Widevine CDM (for DRM services): the path to libwidevinecdm.so, and

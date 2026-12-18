@@ -4961,7 +4961,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tv-viewer"
+name = "tvjp"
 version = "0.2.0"
 dependencies = [
  "anyhow",

@@ -1,4 +1,4 @@
-# tv-viewer — 1seg + インターネットTV 視聴アプリ (Rust)
+# TVJP — Television Viewer for Japanese Programs
 
 RTL-SDR + gr-isdbt-jp (rx1seg) で受信した 1seg 放送をリアルタイムで表示するアプリ。
 受信部と再生部は分離されており、再生部は MPEG-TS を入力として受け取るだけ
@@ -13,7 +13,7 @@ Servo はフォールバックとしてコードは残してあるが、既定�
 
 ## 動作環境
 
-- Ubuntu 26.04 (検証環境): 1seg 視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tv-viewer 自体は起動し、Web チャンネルは視聴できる (1seg のみ利用不可。詳細は下記「1seg 再生部 (libtv_player.so)」参照)
+- Ubuntu 26.04 (検証環境): 1seg 視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tvjp 自体は起動し、Web チャンネルは視聴できる (1seg のみ利用不可。詳細は下記「1seg 再生部 (libtv_player.so)」参照)
 - Web チャンネルにはブラウザ (Google Chrome または chromium-browser)
   と chromedriver が必要 (selenium-chrome バックエンド。Google Chrome
   の Widevine CDM を使う。TVer / ABEMA / NHK ONE の DRM 保護ストリーム
@@ -21,11 +21,13 @@ Servo はフォールバックとしてコードは残してあるが、既定�
   ため DRM は再生できないが、H.264/MSE の非 DRM チャンネルは見られる)。
   Google Chrome の Linux 版は公式には x86_64 のみ (32bit 版は廃止済み、
   ARM64 の公式ビルドなし。ARM では Chromium はあるが実 Chrome はない)。
-  ブラウザの探索順は `TV_VIEWER_CHROME` → `/opt/google/chrome/chrome`
+  ブラウザの探索順は `TVJP_CHROME` (旧 `TV_VIEWER_CHROME` も読む) → `/opt/google/chrome/chrome`
   → `chromium-browser` (PATH) → `/snap/bin/chromium`。
   Chromium の場合は chromedriver も snap のもの (`/usr/bin/chromedriver`)
-  を使い、プロファイルは `~/snap/chromium/common/tv-viewer-chrome`
-  (snap からは実 `~/.cache` に書けないため) に置く。
+  を使い、プロファイルは `~/snap/chromium/common/tvjp-chrome`
+  (snap からは実 `~/.cache` に書けないため) に置く。旧プロファイル
+  `~/snap/chromium/common/tv-viewer-chrome` があり新プロファイルが
+  なければ、旧プロファイルを使う。
 - CEF バックエンドを使う場合のみ CEF ランタイムが必要
   (`~/.local/share/cef` に置くか、`CEF_PATH` で指定する。
   `scripts/bundle_cef.sh` で実行ファイルの隣に束ねることもできる)。
@@ -39,28 +41,28 @@ Servo はフォールバックとしてコードは残してあるが、既定�
   3. 実行ファイルからの相対パス: リポジトリの隣に置いた
      `<repo>/../gr-isdbt-jp/build/apps/rx1seg`、またはリポジトリ内の
      `<repo>/gr-isdbt-jp/build/apps/rx1seg` (実行ファイルは
-     `<repo>/target/{release,debug}/tv-viewer` にあるものとする)
+     `<repo>/target/{release,debug}/tvjp` にあるものとする)
   4. カレントディレクトリからの相対パス: `gr-isdbt-jp/build/apps/rx1seg`、
      `../gr-isdbt-jp/build/apps/rx1seg`
   想定する配置は、gr-isdbt-jp の .deb をインストールする形。ビルドツリーから
   使う場合は、2つのリポジトリを並べて置く形:
   ```
   <parent>/
-    tv-viewer/      (このリポジトリ)
+    tvjp/      (このリポジトリ)
     gr-isdbt-jp/    (ビルド済み。build/apps/rx1seg があること)
   ```
-  どれも見つからない場合は 1seg を利用不可とし、tv-viewer 自体は起動して Web チャンネルを視聴できる。1seg チャンネルを選ぶと「rx1segが見つかりません」と表示し、クラッシュしない。旧 Python フローグラフ用の
+  どれも見つからない場合は 1seg を利用不可とし、tvjp 自体は起動して Web チャンネルを視聴できる。1seg チャンネルを選ぶと「rx1segが見つかりません」と表示し、クラッシュしない。旧 Python フローグラフ用の
   `ISDBT_GRISDBT_BUILD` は不要になった。
 - Rust 1.100.1 (`~/.cargo/bin/cargo`)
 
 ## ビルド
 
 ```sh
-cd ~/tv-viewer
+cd ~/tvjp
 cargo build --workspace --release
 ```
 
-> `--workspace` が必須。ルートはパッケージ兼ワークスペースルートのため、素の `cargo build` では tv-viewer だけがビルドされ、`libtv_player.so` (player クレート) がビルドされない。
+> `--workspace` が必須。ルートはパッケージ兼ワークスペースルートのため、素の `cargo build` では tvjp だけがビルドされ、`libtv_player.so` (player クレート) がビルドされない。
 >
 > CEF / Servo は既定ではコンパイルされない (Cargo の `cef` / `servo`
 > feature で opt-in)。有効化するには `cargo build --workspace --release
@@ -69,12 +71,12 @@ cargo build --workspace --release
 
 ### 1seg 再生部 (libtv_player.so) — FFmpeg がなくても起動する
 
-1seg の TS 分離・H.264/AAC 復号・リサンプル・スケール (FFmpeg) は、別クレート `player/` (tv-player 0.1.0) を cdylib (`libtv_player.so`) としてビルドし、メインバイナリは FFmpeg を直接リンクしない。1seg 視聴開始時に `libloading` (dlopen) で読み込む。読み込みに失敗しても tv-viewer 自体は起動し、Web チャンネルは視聴できる。1seg は利用不可となり、その旨を地デジ欄とステータス行に表示する。
+1seg の TS 分離・H.264/AAC 復号・リサンプル・スケール (FFmpeg) は、別クレート `player/` (tv-player 0.1.0) を cdylib (`libtv_player.so`) としてビルドし、メインバイナリは FFmpeg を直接リンクしない。1seg 視聴開始時に `libloading` (dlopen) で読み込む。読み込みに失敗しても tvjp 自体は起動し、Web チャンネルは視聴できる。1seg は利用不可となり、その旨を地デジ欄とステータス行に表示する。
 
-- 検索順: `TV_VIEWER_PLAYER_LIB` (指定時はフォールバックなし) → 実行ファイルの隣 (`<exe-dir>/libtv_player.so`) → `<exe-dir>/../lib/tv-viewer/libtv_player.so` → `/usr/lib/tv-viewer/libtv_player.so` → `/usr/local/lib/tv-viewer/libtv_player.so`。ABI バージョンを確認し、合わなければ読み込まない (FFmpeg のバージョン違いは読み込み失敗にとどまり、起動には影響しない)。
-- `make install` はバイナリと一緒に `$(PREFIX)/lib/tv-viewer/libtv_player.so` にインストールする (既定 `~/.local/lib/tv-viewer/`)。
+- 検索順: `TVJP_PLAYER_LIB` (旧 `TV_VIEWER_PLAYER_LIB` も読む。指定時はフォールバックなし) → 実行ファイルの隣 (`<exe-dir>/libtv_player.so`) → `<exe-dir>/../lib/tvjp/libtv_player.so` → `/usr/lib/tvjp/libtv_player.so` → `/usr/local/lib/tvjp/libtv_player.so` (各段で旧 `lib/tv-viewer/` の場所もフォールバックとして探す)。ABI バージョンを確認し、合わなければ読み込まない (FFmpeg のバージョン違いは読み込み失敗にとどまり、起動には影響しない)。
+- `make install` はバイナリと一緒に `$(PREFIX)/lib/tvjp/libtv_player.so` にインストールする (既定 `~/.local/lib/tvjp/`)。
 - VA-API (`--hwaccel vaapi`) も FFmpeg 経由のため、FFmpeg がない場合は VA-API も利用できない。
-- ライセンス境界は維持する: FFmpeg は LGPL、tv-viewer の Rust コードは CC0、rx1seg は GPL の別プロセス。
+- ライセンス境界は維持する: FFmpeg は LGPL、tvjp の Rust コードは CC0、rx1seg は GPL の別プロセス。
 
 CEF (`--features cef` を指定した場合のみ) は初回ビルド時に自動でダウンロードされる (`~/.local/share/cef` に置くと
 次回以降のビルドが速くなる。`cef-rs` リポジトリの `export-cef-dir` で作れる)。
@@ -87,20 +89,20 @@ CEF (`--features cef` を指定した場合のみ) は初回ビルド時に自�
 ## インストール
 
 ```sh
-cd ~/tv-viewer
+cd ~/tvjp
 make install   # ~/.local/bin に入る (sudo 不要)
 ```
 
 `make install` は次を入れる:
 
-- バイナリ: `~/.local/bin/tv-viewer`
+- バイナリ: `~/.local/bin/tvjp`
 - CEF ランタイム (FEATURES に `cef` を含む場合のみ): `~/.local/bin/` の隣に libcef.so 等を束ねる (バイナリは `-rpath $ORIGIN` でリンクされているため、ランタイムはバイナリの隣に置く必要がある。`scripts/bundle_cef.sh` と同じ流儀。CEF ランタイムがない場合はインストールがエラーで止まる。`$CEF_PATH` または `~/.local/share/cef` に CEF ランタイムを置くこと。既定の `make install` ではインストールされない)
 - Widevine CDM: `/opt/google/chrome/WidevineCdm` へのシンボリックリンクを置く (複製しない。DRM サービスに必要。Chrome 側に CDM が無い場合は `target/release/WidevineCdm` へのリンクにフォールバックする。なければ DRM は再生できない)
-- ランチャー: `~/.local/share/applications/tv-viewer.desktop`
-- アイコン: `~/.local/share/icons/hicolor/scalable/apps/tv-viewer.svg`
-- 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tv-viewer のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
+- ランチャー: `~/.local/share/applications/tvjp.desktop`
+- アイコン: `~/.local/share/icons/hicolor/scalable/apps/tvjp.svg`
+- 設定: `~/.local/bin/channels.toml` (初回のみ入れる。2回目以降は [[web]] を含むものは上書きしないため、画面で保存した音声モード等の設定が消えない。インストール済みのものが isdbt-viewer のもの ([[web]] なし) だった場合は channels.toml.bak に退避して tvjp のものに置き換える。インストール先の channels.toml は isdbt-viewer と共有される)
 
-インストール後はアプリメニューから「tv-viewer」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
+インストール後はアプリメニューから「TVJP - Television Viewer for Japanese Programs」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
 
 Web チャンネル用の chromedriver は `make install` では入らない。別途用意すること (`~/.local/bin/chromedriver` など。詳細は「Webチャンネル」の節を参照)。
 
@@ -124,22 +126,22 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 
 ```sh
 # ライブ視聴 (ch27 NHK G で自動起動)
-./target/release/tv-viewer
+./target/release/tvjp
 
 # 録画TSファイルの再生
-./target/release/tv-viewer --file <録画TSファイル>
+./target/release/tvjp --file <録画TSファイル>
 
 # ヘッドレス復号テスト (GUIなしで復号し、1枚PNGを保存)
-./target/release/tv-viewer --play-file <ts> --png-out /tmp/frame.png
+./target/release/tvjp --play-file <ts> --png-out /tmp/frame.png
 
 # ヘッドレス受信テスト (GUIなしで約20秒受信し、パケット数・sync率を表示)
-./target/release/tv-viewer --live-test ch27 20
+./target/release/tvjp --live-test ch27 20
 
 # ヘッドレス受信+復号テスト (最初のフレームが出てから20秒ぶん復号し、PNGを保存)
-./target/release/tv-viewer --live-decode ch27 20
+./target/release/tvjp --live-decode ch27 20
 ```
 
-デスクトップで使う場合: `make install` 後はアプリメニューから「tv-viewer」を選んで起動できる。ターミナルから上記のコマンドで起動することもできる。
+デスクトップで使う場合: `make install` 後はアプリメニューから「TVJP - Television Viewer for Japanese Programs」を選んで起動できる。ターミナルから上記のコマンドで起動することもできる。
 初回起動・チャンネル切替から映像が出るまで 10〜25 秒ほどかかる
 (rx1seg 起動 + TMCC ロック + ストリーム判定のため)。
 音声は ALSA の既定出力 (48kHz ステレオ) から出る。
@@ -151,7 +153,7 @@ Haswell iGPU の VA-API で H.264 復号できる (ドライバ Intel i965 2.4.1
 有効化は2通り (CLI が優先):
 
 ```sh
-./target/release/tv-viewer --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
+./target/release/tvjp --hwaccel vaapi            # GUI / --play-file / --live-decode すべてで有効
 # または channels.toml に hwaccel = "vaapi" と書く (永続化)
 ```
 
@@ -194,7 +196,7 @@ GI 1/8 を受信側で適用する。
 News、アニメは Rチャンネル アニメ／特撮と ABEMA アニメ)。
 ABEMA の CM チャンネル (CM 専用のチャンネル) は「情報」に入り、
 「年齢制限」には Rチャンネル TV の年齢制限チャンネル (5ch) が入る
-(一覧に表示するのみで、年齢制限の内容自体は tv-viewer では再生しない)。
+(一覧に表示するのみで、年齢制限の内容自体は tvjp では再生しない)。
 VTuber はニコニコ生放送のカテゴリ用に追加した。
 ジャンルの再編 (2026-12-17): 映画はドラマに、バラエティは情報に、
 キッズはアニメに、ゲームは趣味に統合し、情報／ワイドショーは情報に、
@@ -237,7 +239,7 @@ VTuber、年齢制限。
 - 教養: Rチャンネル TV の「ドキュメンタリー／教養」が教養になる。
 - 年齢制限: Rチャンネル TV の年齢制限チャンネル (5ch。バックエンド
   API から取得する。後述)。一覧に表示するのみで、年齢制限の内容自体は
-  tv-viewer では再生しない。将来の CS 対応でもこのジャンルを使う。
+  tvjp では再生しない。将来の CS 対応でもこのジャンルを使う。
 - TVer の地上波系列 (日テレ系、テレ朝系、TBS系、テレ東系、フジ系)
   はジャンルキーワードがないため「総合」になる。
 
@@ -282,7 +284,7 @@ Rチャンネル TV の注意: `div.chakra-skeleton > img` の alt 属性は
 読み込むバックエンド API から名前・ID・ジャンルを取得してエントリを
 作る (全年齢 53ch + 年齢制限 5ch、genreId 14 は R15+;
 `?channel=<id>` が各チャンネルの URL)。年齢制限チャンネルは一覧に
-表示するのみで、年齢制限の内容自体は tv-viewer では再生しない。
+表示するのみで、年齢制限の内容自体は tvjp では再生しない。
 チャンネル名は API のものをそのまま使う (「日テレNEWSセレクト
 グルメや生活情報、ニュース解説満載！」のようにタグラインを含む
 名前もある)。`?channel=<id>` の初期ロード時ディープリンクは未確認
@@ -358,7 +360,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
 - **すべての Web チャンネルは実 Chrome (Selenium) で見る** (`channels.toml` の
   `[[web]]` の `backend = "selenium-chrome"`。全134エントリ。2026-12-15 に
   CEF から切り替えた。CEF / Servo はフォールバックとして残す)。
-  tv-viewer が chromedriver を子プロセスで起動し、thirtyfour クレートで
+  tvjp が chromedriver を子プロセスで起動し、thirtyfour クレートで
   実 Chrome を駆動する。Chrome は別ウィンドウで開くが、見た目上は
   egui タイルに埋め込まれているようにする: `--app=<URL>` モード
   (タブ・アドレスバーなし) で起動し、X11 の `_MOTIF_WM_HINTS` で
@@ -376,22 +378,24 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   ション完了後にもタイル rect とスタッキングを再適用する。タイル自体には
   「Chromeで再生中（タイルに表示）」と表示される (Chrome が出ない
   場合の予備表示)。
-  tv-viewer が終了するときは、tv-viewer が起動した chromedriver と
+  tvjp が終了するときは、tvjp が起動した chromedriver と
   その Chrome だけを確実に終了する (2026-12-18 の修正)。chromedriver
   は専用のプロセスグループのリーダーとして起動し、終了時にはその
   グループ全体に SIGTERM (猶予 2 秒後に SIGKILL) を送るので、Chrome
   本体とその子プロセスも残らない。ユーザーが自分で開いた Chrome は
   別のプロセスグループ・別のプロセスツリーに属するため、決して終了
   しない。終了時に chromedriver が応答しなくても、セッション終了は
-  10 秒で打ち切ってからグループ終了に進むため、tv-viewer が終了処理
+  10 秒で打ち切ってからグループ終了に進むため、tvjp が終了処理
   で止まることはない。チャンネル切り替えでセッションを再起動する際
   (UA 変更時) も、旧セッションの Chrome 子プロセスを終了してから新
   セッションを作る。なお SIGKILL では終了処理が走らないため、その
   場合に残ったプロセスは手動で終了する必要がある。
   映像と音声は Chrome のウィンドウから出る。音声はシステムの音声出力
   (PulseAudio 等) 経由で、1seg の cpal 経路は使わない。ログインは
-  Chrome のウィンドウの中で行い、Cookie は `~/.cache/tv-viewer/chrome`
-  に保存される (CEF の `~/.cache/tv-viewer/cef` とは別)。
+  Chrome のウィンドウの中で行い、Cookie は `~/.cache/tvjp/chrome`
+  に保存される (CEF の `~/.cache/tvjp/cef` とは別。旧プロファイル
+  `~/.cache/tv-viewer/chrome` / `~/.cache/tv-viewer/cef` があり新プロファイルが
+  なければ、旧プロファイルを使う)。
 - **Web チャンネルは自動再生し、動画はウィンドウ内で全画面になる**。
   チャンネルに切り替えると、Rust 側のプレイヤードライバ (drive_player)
   がページのプレイヤー自体を操作する。以前は JavaScript で動画要素に
@@ -481,7 +485,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   直接の H.264 MP4 ファイル (`<video src="....mp4">`) は再生できる。
 - **servoshell の入手方法**。プリビルドの nightly をダウンロードして
   展開する (`scripts/fetch_servoshell.sh` が `~/.local/share/servo`
-  に入れる。手動でも可)。tv-viewer は `TV_VIEWER_SERVOSHELL` →
+  に入れる。手動でも可)。tvjp は `TVJP_SERVOSHELL` (旧 `TV_VIEWER_SERVOSHELL` も読む) →
   `~/.local/bin/servoshell` →
   `~/.local/share/servo/servo/servoshell` → PATH の順で探す。
   GStreamer のコーデックが必要
@@ -504,7 +508,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   Testing から google-chrome と同じメジャーバージョン (159) のものを取って
   `~/.local/bin/chromedriver` に置く。パッチ番号は完全一致しなくてよい
   (実績: Chrome 159.0.8154.58 に対し chromedriver 159.0.8154.59 で動作)。
-  tv-viewer は Google Chrome 用には `TV_VIEWER_CHROMEDRIVER` →
+  tvjp は Google Chrome 用には `TVJP_CHROMEDRIVER` (旧 `TV_VIEWER_CHROMEDRIVER` も読む) →
   `~/.local/bin/chromedriver` → PATH の順で探し、snap のスタブは PATH
   上にあっても使わない。Chromium 用には snap のスタブ
   (`/usr/bin/chromedriver`、snap の chromedriver を呼ぶ) が正しい
@@ -512,7 +516,7 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   (入手例: `curl -sL -o /tmp/cd.zip
   https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
   && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)
-- **ブラウザ本体の探索順は `TV_VIEWER_CHROME` → `/opt/google/chrome/chrome` → `chromium-browser` (PATH) → `/snap/bin/chromium`**。
+- **ブラウザ本体の探索順は `TVJP_CHROME` (旧 `TV_VIEWER_CHROME` も読む) → `/opt/google/chrome/chrome` → `chromium-browser` (PATH) → `/snap/bin/chromium`**。
   実 Chrome は google-chrome-stable パッケージのもので、場所は
   `dpkg -L google-chrome-stable` で確認できる
   (パッケージの実ファイルはすべて `/opt/google/chrome/` 配下。
@@ -521,8 +525,8 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   フォールバックとして使う。Chromium には Widevine CDM がないため
   DRM コンテンツ (TVer / ABEMA / NHK ONE) は再生できない
   (ステータス行にその旨を表示する)。Chromium のプロファイルは
-  `~/snap/chromium/common/tv-viewer-chrome` (snap からは実 `~/.cache`
-  に書けないため。`~/.cache/tv-viewer/chrome` を指定するとセッション
+  `~/snap/chromium/common/tvjp-chrome` (snap からは実 `~/.cache`
+  に書けないため。`~/.cache/tvjp/chrome` を指定するとセッション
   作成が HTTP 500 で失敗する。2026-12-18 に確認)。
 - **DRM (Widevine) は CEF では使えないが、実 Chrome では再生できる**。
   CEF 158 は `widevine-cdm-path` スイッチを処理せず (文字列が
@@ -541,21 +545,21 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   H.264 付き CEF を自分でビルドすれば直る見込みだが未実施。
   Twitch は selenium-chrome バックエンド (実 Chrome) で見る。Servo バックエンドは実装済みだが非採用 (上記)。
 - ログインが必要な機能 (コメント投稿など) は、ブラウザの中でそのまま
-  ログインする。Cookie は CEF では `~/.cache/tv-viewer/cef`、実 Chrome
-  では `~/.cache/tv-viewer/chrome` に保存される。
+  ログインする。Cookie は CEF では `~/.cache/tvjp/cef`、実 Chrome
+  では `~/.cache/tvjp/chrome` に保存される。
 - 1seg に切り替えると Web ページは `about:blank` に戻り、Web の音声は止まる。
   Web チャンネル (実 Chrome) から離れると、Chrome のウィンドウは閉じる。
 
 ## サイト運営者の皆様へのお願い (Chromium / Chrome on Linux 対応について)
 
-tv-viewer は、Chromium (CEF) と実 Google Chrome (Selenium 経由)
+tvjp は、Chromium (CEF) と実 Google Chrome (Selenium 経由)
 を使って正規の Web サイトを視聴するためのアプリです。視聴自体は正規
 の配信をそのまま見るもので、ダウンロードや録画、広告の除去などは行い
 ません。
 
 それにもかかわらず、Linux 上の Chromium や Chrome では「このブラウザ
 では再生できません」と表示されたり、再生が始まらなかったりするサイト
-があります。このため tv-viewer には、サイトごとに User-Agent を変える
+があります。このため tvjp には、サイトごとに User-Agent を変える
 苦肉の策 (`channels.toml` の `user_agent`) を入れていますが、これは
 Chromium (CEF) だけでなく実 Chrome (Selenium 経由) でも行われており、
 DRM やコーデックの問題を解決するものではなく、モバイルの UA ではサイト

@@ -22,7 +22,7 @@
 //! tile itself shows a placeholder behind it. Audio goes straight to
 //! the system audio output, not through this app's cpal path.
 //!
-//! Architecture: tv-viewer spawns chromedriver as a child process and
+//! Architecture: tvjp spawns chromedriver as a child process and
 //! drives it with the thirtyfour crate. A dedicated driver thread owns
 //! the tokio runtime and the WebDriver session; the GUI talks to it
 //! through a std mpsc command channel so a slow navigation never blocks
@@ -75,23 +75,32 @@ use crate::xwin::{self, X11};
 
 /// Chrome profile (cookies, logins) directory, for the resolved browser.
 ///
-/// Google Chrome uses ~/.cache/tv-viewer/chrome as before. Chromium
+/// Google Chrome uses ~/.cache/tvjp/chrome. Chromium
 /// (snap) cannot write there: the snap confinement hides dot-directories
 /// under the real $HOME, so session creation fails (HTTP 500 from
 /// chromedriver). The snap's own writable, persistent directory is
 /// ~/snap/chromium/common/, so Chromium uses
-/// ~/snap/chromium/common/tv-viewer-chrome instead. (Verified
+/// ~/snap/chromium/common/tvjp-chrome instead. (Verified
 /// 2026-12-18: ~/.cache profile -> 500, snap/common profile -> session
 /// OK, example.com title read back.)
+/// When the old tv-viewer profile exists and the new tvjp one does
+/// not, the old one is used instead, so logins/cookies made before
+/// the rename are kept (see `chrome_profile_dir_for`).
 pub fn chrome_profile_dir_for(kind: BrowserKind) -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         let home = PathBuf::from(home);
         return match kind {
-            BrowserKind::Chromium => home.join("snap/chromium/common/tv-viewer-chrome"),
-            BrowserKind::Chrome => home.join(".cache/tv-viewer/chrome"),
+            BrowserKind::Chromium => crate::config::prefer_new_path(
+                home.join("snap/chromium/common/tvjp-chrome"),
+                home.join("snap/chromium/common/tv-viewer-chrome"),
+            ),
+            BrowserKind::Chrome => crate::config::prefer_new_path(
+                home.join(".cache/tvjp/chrome"),
+                home.join(".cache/tv-viewer/chrome"),
+            ),
         };
     }
-    std::env::temp_dir().join("tv-viewer-chrome")
+    std::env::temp_dir().join("tvjp-chrome")
 }
 
 /// Chrome profile (cookies, logins) directory, for the resolved browser
@@ -142,7 +151,8 @@ pub struct BrowserBinary {
 
 /// Resolve the browser binary.
 ///
-/// Search order: 1. `TV_VIEWER_CHROME` env override (kind from the
+/// Search order: 1. `TVJP_CHROME` env override (the old
+/// `TV_VIEWER_CHROME` is still read as a fallback; kind from the
 /// basename), 2. the real Chrome of the google-chrome-stable package
 /// (`/opt/google/chrome/chrome`, confirmed with
 /// `dpkg -L google-chrome-stable`), 3. Chromium fallback:
@@ -159,7 +169,7 @@ pub struct BrowserBinary {
 /// the distro's Chromium.
 pub fn browser_binary() -> Option<BrowserBinary> {
     resolve_browser_binary(
-        std::env::var("TV_VIEWER_CHROME").ok().as_deref(),
+        crate::config::env_var_fallback("TVJP_CHROME", "TV_VIEWER_CHROME").as_deref(),
         std::env::var_os("PATH").as_deref(),
     )
 }
@@ -221,7 +231,8 @@ pub fn browser_kind() -> Option<BrowserKind> {
 }
 
 /// Path to chromedriver, for the resolved browser
-/// (`TV_VIEWER_CHROMEDRIVER` wins).
+/// (`TVJP_CHROMEDRIVER` wins; the old `TV_VIEWER_CHROMEDRIVER` is
+/// still read as a fallback).
 ///
 /// Google Chrome: `~/.local/bin/chromedriver` (the official
 /// Chrome-for-Testing build), else PATH skipping the Ubuntu
@@ -236,7 +247,7 @@ pub fn browser_kind() -> Option<BrowserKind> {
 pub fn chromedriver_binary() -> Option<String> {
     resolve_chromedriver_binary(
         browser_kind(),
-        std::env::var("TV_VIEWER_CHROMEDRIVER").ok().as_deref(),
+        crate::config::env_var_fallback("TVJP_CHROMEDRIVER", "TV_VIEWER_CHROMEDRIVER").as_deref(),
         std::env::var_os("HOME").as_deref().map(Path::new),
         std::env::var_os("PATH").as_deref(),
     )
@@ -1940,7 +1951,7 @@ fn kill_descendants(root: u32) {
 ///
 /// A plain kill(-pgid, 0) only tests existence, and a zombie still
 /// counts as existing until its parent reaps it. chromedriver is
-/// a child of tv-viewer and stays a zombie from its death until
+/// a child of tvjp and stays a zombie from its death until
 /// the driver thread wait()s on it, which happens after
 /// kill_chrome_tree returns, so the kill test reported the group
 /// alive on every clean exit ("still alive after SIGKILL" warning)
@@ -2020,7 +2031,7 @@ fn kill_process_group(pgid: u32) {
     }
 }
 
-/// End everything tv-viewer started for Chrome: the whole
+/// End everything tvjp started for Chrome: the whole
 /// chromedriver process group (chromedriver + the Chrome
 /// browser and all its subprocesses), then a descendant sweep
 /// for any process that escaped the group (e.g. by
@@ -2335,7 +2346,7 @@ async fn run_driver(
     let log_path = profile_dir
         .parent()
         .map(|p| p.join("chromedriver.log"))
-        .unwrap_or_else(|| std::env::temp_dir().join("tv-viewer-chromedriver.log"));
+        .unwrap_or_else(|| std::env::temp_dir().join("tvjp-chromedriver.log"));
     if let Err(e) = std::fs::create_dir_all(&profile_dir) {
         set_error(
             &state,
@@ -2399,7 +2410,7 @@ async fn run_driver(
     // whose quit never completed runs thirtyfour's SyncDrop
     // fallback, which re-issues the DELETE /session on a fresh
     // runtime and joins it with no timeout — it blocks forever on
-    // an unresponsive driver and tv-viewer never exits (seen when
+    // an unresponsive driver and tvjp never exits (seen when
     // chromedriver was stopped: the app hung for minutes until the
     // driver was resumed). A detached task cannot block this
     // thread; the runtime is shut down in the background afterwards
@@ -3111,7 +3122,7 @@ mod tests {
             available(),
             "selenium-chrome backend unavailable (need google-chrome + chromedriver)"
         );
-        let profile = std::env::temp_dir().join("tv-viewer-chrome-drm-test");
+        let profile = std::env::temp_dir().join("tvjp-chrome-drm-test");
         let _ = std::fs::remove_dir_all(&profile);
         let mut backend =
             ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");
@@ -3130,9 +3141,13 @@ mod tests {
         // Light by default: only the representative channels (TVer VOD,
         // ABEMA NEWS, Twitch, NHK ONE G/E). The full 67-channel EME
         // sweep takes ~8 min and is release-only; opt in with
-        // TV_VIEWER_FULL_DRM_TEST=1.
-        let full = std::env::var_os("TV_VIEWER_FULL_DRM_TEST")
-            .is_some_and(|v| v == "1");
+        // TVJP_FULL_DRM_TEST=1 (the old TV_VIEWER_FULL_DRM_TEST
+        // is still read as a fallback).
+        let full = crate::config::env_var_fallback(
+            "TVJP_FULL_DRM_TEST",
+            "TV_VIEWER_FULL_DRM_TEST",
+        )
+        .is_some_and(|v| v == "1");
         let drm: Vec<_> = if full {
             eprintln!("DRM test: full sweep ({} channels)", drm.len());
             drm
@@ -3147,7 +3162,7 @@ mod tests {
                 })
                 .collect();
             eprintln!(
-                "DRM test: representative subset ({} channels; set TV_VIEWER_FULL_DRM_TEST=1 for the full sweep)",
+                "DRM test: representative subset ({} channels; set TVJP_FULL_DRM_TEST=1 for the full sweep)",
                 rep.len()
             );
             rep
@@ -3432,7 +3447,7 @@ mod tests {
             available(),
             "selenium-chrome backend unavailable (need google-chrome + chromedriver)"
         );
-        let profile = std::env::temp_dir().join("tv-viewer-chrome-autoplay-test");
+        let profile = std::env::temp_dir().join("tvjp-chrome-autoplay-test");
         let _ = std::fs::remove_dir_all(&profile);
         let mut backend =
             ChromeBackend::start_with_profile(profile.clone()).expect("ChromeBackend::start");
@@ -3521,7 +3536,7 @@ mod tests {
 
     /// The chromedriver process-group kill must end the whole
     /// tree (a shell and the sleep it forked), not just the
-    /// group leader — this is what ends the Chrome tv-viewer
+    /// group leader — this is what ends the Chrome tvjp
     /// opened (chromedriver + browser + renderers) without
     /// touching a Chrome the user opened themselves (which
     /// lives in a different process group).
