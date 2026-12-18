@@ -136,6 +136,8 @@ Chrome は別ウィンドウですが、タイル領域にぴったり重ねて�
 チャンネルに切り替えると自動で再生され、動画はウィンドウ内で全画面に
 なります (Chrome ウィンドウ自体は通常のウィンドウのままです)。
 
+Wayland デスクトップ (GNOME など) では、`wayland` feature を有効にしてビルドした場合に限り、tvjp 内の Embedded Wayland Server で Chrome をタイルに埋め込んで表示します (`make install FEATURES=wayland`)。既定ビルドでは Wayland で Chrome は連動しません。
+
 - NHK ONE はアカウント登録 (ログイン) が必要な場合があります。
   ログインは Chrome のウィンドウの中で行います。ログイン情報
   (Cookie) は保存されるので、次回からはそのまま見られます

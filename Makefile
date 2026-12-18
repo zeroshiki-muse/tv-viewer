@@ -60,6 +60,7 @@ DESTDIR ?=
 # packaging). Default: none (selenium-chrome only).
 #   make install FEATURES=cef         # + CEF fallback backend
 #   make install FEATURES="cef servo" # + CEF and Servo fallbacks
+#   make install FEATURES=wayland     # + embedded Wayland server for Chrome (Wayland desktops)
 FEATURES ?=
 
 # chromedriver source for `make install` (copied to $(LIBDIR)/chromedriver).

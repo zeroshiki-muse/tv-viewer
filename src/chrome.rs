@@ -73,6 +73,9 @@ use thirtyfour::prelude::*;
 
 use crate::xwin::{self, X11};
 
+#[cfg(feature = "wayland")]
+use crate::wayland_embed::EmbeddedServer;
+
 /// Chrome profile (cookies, logins) directory, for the resolved browser.
 ///
 /// Google Chrome uses ~/.cache/tvjp/chrome. Chromium
@@ -358,6 +361,23 @@ pub fn available() -> bool {
     chrome_binary().is_some() && chromedriver_binary().is_some()
 }
 
+/// Is this a Wayland session, where the X11 window-follow cannot
+/// work? (WAYLAND_DISPLAY set; the X11 follow needs an X server.)
+/// When true and the `wayland` feature is compiled in, Chrome runs
+/// as a client of tvjp's embedded Wayland server (see
+/// `crate::wayland_embed`) and its frames are composited into the
+/// egui video tile instead of overlaid as a separate window. The
+/// X11 path is used otherwise, and when the feature is off.
+#[cfg(feature = "wayland")]
+pub fn use_embedded_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+#[cfg(not(feature = "wayland"))]
+pub fn use_embedded_wayland() -> bool {
+    false
+}
+
 /// `<browser> --version` -> "159.0.8154.58" (None if it cannot run).
 /// Google Chrome prints "Google Chrome 159.0.8154.58"; Chromium
 /// prints "Chromium 159.0.8154.58 snap" — take the token that looks
@@ -463,6 +483,11 @@ pub struct ChromeBackend {
     tx: Sender<ChromeCmd>,
     handle: Option<std::thread::JoinHandle<()>>,
     state: Arc<Mutex<ChromeState>>,
+    /// Embedded Wayland server, when Chrome runs through it
+    /// (Wayland session + `wayland` feature). Owns the server
+    /// thread; dropping the backend stops it.
+    #[cfg(feature = "wayland")]
+    embedded: Option<Arc<EmbeddedServer>>,
 }
 
 impl ChromeBackend {
@@ -490,17 +515,49 @@ impl ChromeBackend {
                 "selenium-chrome backend unavailable: need a browser (google-chrome or chromium-browser) and a matching chromedriver"
             );
         }
+        // Wayland: start the embedded server first (chromedriver
+        // needs its socket name in the environment). Headless runs
+        // (--headless=new) need no display at all, so they skip it.
+        // A server failure falls back to the X11 follow instead of
+        // failing the backend: the window just will not follow.
+        #[cfg(feature = "wayland")]
+        let embedded: Option<Arc<EmbeddedServer>> =
+            if !headless && use_embedded_wayland() {
+                match EmbeddedServer::start() {
+                    Ok(s) => {
+                        log::info!(
+                            "chrome: embedded wayland server on {}",
+                            s.socket_name()
+                        );
+                        Some(Arc::new(s))
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "chrome: embedded wayland server failed, falling back to X11 follow: {e:#}"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+        #[cfg(feature = "wayland")]
+        let wayland_socket = embedded.as_ref().map(|s| s.socket_name().to_string());
+        #[cfg(not(feature = "wayland"))]
+        let wayland_socket: Option<String> = None;
         let (tx, rx) = std::sync::mpsc::channel::<ChromeCmd>();
         let state = Arc::new(Mutex::new(ChromeState::default()));
         let st = state.clone();
         let handle = std::thread::Builder::new()
             .name("chrome-driver".to_string())
-            .spawn(move || driver_thread(rx, st, profile_dir, headless))
+            .spawn(move || driver_thread(rx, st, profile_dir, headless, wayland_socket))
             .context("cannot spawn chrome driver thread")?;
         let mut backend = Self {
             tx,
             handle: Some(handle),
             state: state.clone(),
+            #[cfg(feature = "wayland")]
+            embedded,
         };
         // Wait briefly for chromedriver to come up so a broken setup
         // fails here with a clear error instead of silently later.
@@ -629,6 +686,14 @@ impl ChromeBackend {
     /// Snapshot of the driver state (for the GUI status line).
     pub fn state(&self) -> ChromeState {
         self.state.lock().unwrap().clone()
+    }
+
+    /// The embedded Wayland server, if Chrome runs through it
+    /// (Wayland session + `wayland` feature). The GUI polls it for
+    /// frames and forwards tile input to it.
+    #[cfg(feature = "wayland")]
+    pub fn embedded_server(&self) -> Option<Arc<EmbeddedServer>> {
+        self.embedded.clone()
     }
 
     /// Stop Chrome and chromedriver, waiting for the driver thread.
@@ -2090,6 +2155,7 @@ fn driver_thread(
     state: Arc<Mutex<ChromeState>>,
     profile_dir: PathBuf,
     headless: bool,
+    wayland_socket: Option<String>,
 ) {
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -2101,7 +2167,7 @@ fn driver_thread(
             return;
         }
     };
-    rt.block_on(run_driver(rx, state, profile_dir, headless));
+    rt.block_on(run_driver(rx, state, profile_dir, headless, wayland_socket));
     // Do not let dropping the runtime wait for spawned work:
     // dropping it blocks for spawned blocking tasks, and a task
     // stuck on an unresponsive driver would stall this thread.
@@ -2358,6 +2424,7 @@ async fn run_driver(
     state: Arc<Mutex<ChromeState>>,
     profile_dir: PathBuf,
     headless: bool,
+    wayland_socket: Option<String>,
 ) {
     let chromedriver = match chromedriver_binary() {
         Some(p) => p,
@@ -2400,8 +2467,25 @@ async fn run_driver(
     // PID is the group id): the shutdown group kill then ends
     // chromedriver + the Chrome it started, and only them — a
     // Chrome the user opened themselves lives in another group.
-    let mut child: Child = match Command::new(&chromedriver)
-        .arg(format!("--port={port}"))
+    let mut cmd = Command::new(&chromedriver);
+    cmd.arg(format!("--port={port}"));
+    if let Some(sock) = &wayland_socket {
+        // Chrome must connect to the embedded server, not the outer
+        // compositor: point chromedriver (and the Chrome it spawns)
+        // at this server's socket. XDG_RUNTIME_DIR is passed
+        // explicitly because the driver thread may run without it
+        // (e.g. launched over SSH).
+        #[cfg(feature = "wayland")]
+        let runtime_dir = EmbeddedServer::runtime_dir();
+        #[cfg(not(feature = "wayland"))]
+        let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        cmd.env("WAYLAND_DISPLAY", sock);
+        cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
+        log::info!("chrome: chromedriver WAYLAND_DISPLAY={sock} (embedded server)");
+    }
+    let mut child: Child = match cmd
         .process_group(0)
         .stdout(Stdio::null())
         .stderr(match err_file {
@@ -2511,6 +2595,7 @@ async fn run_driver(
                         &url,
                         geometry,
                         headless,
+                        wayland_socket.is_some(),
                     )
                     .await
                     {
@@ -2530,9 +2615,11 @@ async fn run_driver(
                 // navigation blocks the loop, so a wrong initial
                 // position is visible for as little as possible.
                 // (The fast-poll after goto catches it if it does not
-                // exist yet.)
-                win.discover(&state);
-                win.apply_follow(&state);
+                // exist yet.) Embedded Wayland has no window to move.
+                if wayland_socket.is_none() {
+                    win.discover(&state);
+                    win.apply_follow(&state);
+                }
                 match tokio::time::timeout(Duration::from_secs(45), d.goto(&url)).await {
                     Ok(Ok(())) => {
                         clear_error(&state);
@@ -2550,9 +2637,11 @@ async fn run_driver(
                 // navigation: the raise before goto can be undone
                 // by the page load (the window may be remapped or
                 // restacked while the new page renders), so apply
-                // it again now that the page is in.
-                win.discover(&state);
-                win.apply_follow(&state);
+                // it again now that the page is in. (X11 only.)
+                if wayland_socket.is_none() {
+                    win.discover(&state);
+                    win.apply_follow(&state);
+                }
                 // Channels with no per-channel URL (Rチャンネル TV):
                 // click the channel tile once the page has rendered.
                 // The page is a React app, so the element may not
@@ -2655,6 +2744,12 @@ async fn run_driver(
             }
             ChromeCmd::Follow { x, y, w, h, parent } => {
                 win.last_follow = Some((x, y, w, h, parent));
+                if wayland_socket.is_some() {
+                    // Embedded Wayland: no separate window to move;
+                    // the tile size is the server's configure size
+                    // (the GUI sends it to the server directly).
+                    continue;
+                }
                 // Discover immediately (do not wait for the 500 ms
                 // tick): the window may have just appeared, and the
                 // first ConfigureWindow should land as soon as the
@@ -2675,13 +2770,16 @@ async fn run_driver(
         // ConfigureWindow lands within ~100 ms of the window being
         // mapped. Once found, discover() is a no-op and this costs
         // nothing.
-        if session.is_some() && win.discover(&state) {
+        if session.is_some() && wayland_socket.is_none() && win.discover(&state) {
             win.apply_follow(&state);
         }
         // Periodic tick on a fixed schedule (discover the Chrome
         // window once the session is up; hide/show with the parent;
         // keep the window raised just above the parent).
-        if session.is_some() && last_tick.elapsed() >= Duration::from_millis(500) {
+        if session.is_some()
+            && wayland_socket.is_none()
+            && last_tick.elapsed() >= Duration::from_millis(500)
+        {
             last_tick = std::time::Instant::now();
             win.tick(&state);
         }
@@ -2706,6 +2804,7 @@ async fn create_session(
     url: &str,
     geometry: Option<(i32, i32, u32, u32)>,
     headless: bool,
+    embedded_wayland: bool,
 ) -> Result<WebDriver> {
     // Initial window rect: the tile's rect when known (the driver
     // thread snaps the window onto the tile once it appears), else a
@@ -2728,7 +2827,15 @@ async fn create_session(
         // App mode: no tabs / address bar, just the page. Decorations
         // are stripped after launch (see WinState::discover).
         caps.add_arg(&format!("--app={url}"))?;
-        caps.add_arg(&format!("--window-position={gx},{gy}"))?;
+        if embedded_wayland {
+            // Wayland: Chrome is a client of the embedded server, so
+            // it renders into the egui tile; --window-position is
+            // meaningless there (the server sends xdg configure
+            // instead) and the X11 follow is skipped.
+            caps.add_arg("--ozone-platform=wayland")?;
+        } else {
+            caps.add_arg(&format!("--window-position={gx},{gy}"))?;
+        }
     }
     caps.add_arg(&format!("--window-size={gw},{gh}"))?;
     caps.add_arg("--no-first-run")?;

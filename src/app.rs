@@ -404,9 +404,11 @@ impl ViewerApp {
         log::info!("web channel -> {} {}", channel.id, channel.url);
     }
 
-    /// Selenium/Chrome backend: real Google Chrome in a separate window
-    /// (all web channels). The egui tile shows a placeholder; the video and
-    /// audio come from the Chrome window.
+    /// Selenium/Chrome backend: real Google Chrome (all web channels).
+    /// On X11 it is a separate window overlaid on the tile; on Wayland
+    /// (with the `wayland` feature) it is a client of the embedded
+    /// Wayland server and its frames are composited into the tile.
+    /// Audio comes from Chrome in both cases.
     fn start_chrome_channel(&mut self, channel: &WebChannel) {
         if !self.chrome_available {
             self.status =
@@ -746,10 +748,32 @@ impl ViewerApp {
         false
     }
 
+    /// Is the current Chrome channel running through the embedded
+    /// Wayland server (Wayland session + `wayland` feature)? Then
+    /// the video is composited into the tile, not overlaid as a
+    /// separate window.
+    #[cfg(feature = "wayland")]
+    fn is_embedded_wayland_channel(&self) -> bool {
+        self.is_chrome_channel()
+            && self
+                .chrome
+                .as_ref()
+                .and_then(|c| c.embedded_server())
+                .is_some()
+    }
+
+    #[cfg(not(feature = "wayland"))]
+    fn is_embedded_wayland_channel(&self) -> bool {
+        false
+    }
+
     /// Is the current web channel on a separate-window backend
-    /// (selenium-chrome or Servo)? Those show a placeholder tile.
+    /// (selenium-chrome on X11, or Servo)? Those show a placeholder
+    /// tile. An embedded-Wayland Chrome channel is not one: its
+    /// frames are composited into the tile.
     fn is_external_window_channel(&self) -> bool {
-        self.is_chrome_channel() || self.is_servo_channel()
+        (self.is_chrome_channel() && !self.is_embedded_wayland_channel())
+            || self.is_servo_channel()
     }
 
     /// Overlay the Chrome window onto the video tile
@@ -773,6 +797,29 @@ impl ViewerApp {
         let Some(tile) = self.chrome_tile_rect else {
             return;
         };
+        let ppp = ctx.pixels_per_point();
+        let x = ((inner.min.x + tile.min.x) * ppp).round() as i32;
+        let y = ((inner.min.y + tile.min.y) * ppp).round() as i32;
+        let w = (tile.width() * ppp).round().max(1.0) as u32;
+        let h = (tile.height() * ppp).round().max(1.0) as u32;
+        let rect = (x, y, w, h);
+        // Embedded Wayland: no window to move; the tile size is the
+        // server's configure size (Chrome resizes its surface to it).
+        // The 500 ms keep-alive still applies: a resize that Chrome
+        // missed gets re-sent.
+        #[cfg(feature = "wayland")]
+        if let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) {
+            let keep_alive = self
+                .chrome_follow_last_sent
+                .map(|t| t.elapsed() > Duration::from_millis(500))
+                .unwrap_or(true);
+            if self.chrome_follow_last != Some(rect) || keep_alive {
+                server.set_size(w, h);
+                self.chrome_follow_last = Some(rect);
+                self.chrome_follow_last_sent = Some(Instant::now());
+            }
+            return;
+        }
         // Parent window id (lazy, for raise-above-parent). Found via
         // _NET_WM_PID on this process; retried every 5 s until found.
         if self.parent_win.is_none()
@@ -789,12 +836,6 @@ impl ViewerApp {
                 }
             }
         }
-        let ppp = ctx.pixels_per_point();
-        let x = ((inner.min.x + tile.min.x) * ppp).round() as i32;
-        let y = ((inner.min.y + tile.min.y) * ppp).round() as i32;
-        let w = (tile.width() * ppp).round().max(1.0) as u32;
-        let h = (tile.height() * ppp).round().max(1.0) as u32;
-        let rect = (x, y, w, h);
         let keep_alive = self
             .chrome_follow_last_sent
             .map(|t| t.elapsed() > Duration::from_millis(500))
@@ -856,6 +897,11 @@ impl ViewerApp {
             return;
         }
         let Some(tex) = self.web_texture.clone() else {
+            // Embedded Wayland: no frame yet, but the tile rect is
+            // already needed (pending navigate + server configure).
+            if self.is_embedded_wayland_channel() {
+                self.chrome_tile_rect = Some(ui.available_rect_before_wrap());
+            }
             ui.centered_and_justified(|ui| {
                 ui.label("Web読み込み中…");
             });
@@ -879,15 +925,104 @@ impl ViewerApp {
         }
         let inner =
             ui.centered_and_justified(|ui| ui.add(egui::Image::new(&tex).fit_to_exact_size(size)));
+        if self.is_embedded_wayland_channel() {
+            self.chrome_tile_rect = Some(inner.inner.rect);
+        }
         self.forward_web_input(ui, inner.inner.rect);
     }
 
     /// Forward egui pointer/keyboard input over the web tile to CEF.
     fn forward_web_input(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        #[cfg(feature = "wayland")]
+        if self.is_embedded_wayland_channel() {
+            self.forward_web_input_wayland(ui, rect);
+            return;
+        }
         #[cfg(feature = "cef")]
         self.forward_web_input_cef(ui, rect);
         #[cfg(not(feature = "cef"))]
         let _ = (ui, rect);
+    }
+
+    /// Forward egui pointer/keyboard input over the web tile to the
+    /// embedded Wayland server (Chrome). Tile points are mapped to
+    /// surface pixels; buttons are evdev codes (BTN_LEFT 0x110,
+    /// BTN_RIGHT 0x111, BTN_MIDDLE 0x112); keys go through the
+    /// egui::Key -> evdev table in `crate::wayland_embed`.
+    /// (Only compiled with the `wayland` feature.)
+    #[cfg(feature = "wayland")]
+    fn forward_web_input_wayland(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) else {
+            return;
+        };
+        let (sw, sh) = self.web_size;
+        if sw == 0 || sh == 0 {
+            return;
+        }
+        let (hover_pos, prim_pressed, prim_released, sec_pressed, sec_released, mid_pressed, mid_released, scroll, key_events, modifiers) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.hover_pos(),
+                p.button_pressed(egui::PointerButton::Primary),
+                p.button_released(egui::PointerButton::Primary),
+                p.button_pressed(egui::PointerButton::Secondary),
+                p.button_released(egui::PointerButton::Secondary),
+                p.button_pressed(egui::PointerButton::Middle),
+                p.button_released(egui::PointerButton::Middle),
+                i.smooth_scroll_delta,
+                i.events.clone(),
+                i.modifiers,
+            )
+        });
+        // Modifier state (XKB masks: Shift=1, Control=4, Alt=8).
+        let mut mods: u32 = 0;
+        if modifiers.shift {
+            mods |= 1;
+        }
+        if modifiers.ctrl {
+            mods |= 4;
+        }
+        if modifiers.alt {
+            mods |= 8;
+        }
+        server.set_modifiers(mods);
+        if let Some(pos) = hover_pos {
+            if rect.contains(pos) {
+                let x = (pos.x - rect.min.x) as f64 / rect.width() as f64 * sw as f64;
+                let y = (pos.y - rect.min.y) as f64 / rect.height() as f64 * sh as f64;
+                server.pointer_motion(x, y);
+                if prim_pressed {
+                    server.pointer_button(0x110, true);
+                }
+                if prim_released {
+                    server.pointer_button(0x110, false);
+                }
+                if sec_pressed {
+                    server.pointer_button(0x111, true);
+                }
+                if sec_released {
+                    server.pointer_button(0x111, false);
+                }
+                if mid_pressed {
+                    server.pointer_button(0x112, true);
+                }
+                if mid_released {
+                    server.pointer_button(0x112, false);
+                }
+                if scroll.x != 0.0 || scroll.y != 0.0 {
+                    server.pointer_axis(scroll.x as f64, scroll.y as f64);
+                }
+            } else {
+                server.pointer_leave();
+            }
+        }
+        for ev in key_events {
+            if let egui::Event::Key { key, pressed, .. } = ev {
+                if let Some(code) = crate::wayland_embed::keycode_for_egui_key(key) {
+                    server.key(code, pressed);
+                }
+            }
+        }
     }
 
     /// Forward egui pointer/keyboard input over the web tile to CEF.
@@ -1195,6 +1330,31 @@ impl ViewerApp {
         self.debug_state_last_when = Some(now);
         self.debug_state_last_shown = shown;
         let chrome_state = self.chrome.as_ref().map(|c| c.state());
+        // Embedded Wayland server status (Wayland session + `wayland`
+        // feature): how many Chrome processes are connected and
+        // whether the toplevel surface has mapped yet. This also
+        // keeps EmbeddedServer::clients / toplevel_mapped used.
+        let chrome_json = chrome_state.as_ref().map(|st| {
+            // `mut` is only used with the `wayland` feature (the
+            // embedded_wayland insert below).
+            #[allow(unused_mut)]
+            let mut obj = serde_json::json!({
+                "active": true,
+                "running": st.running,
+                "current_url": st.current_url,
+                "last_error": st.last_error,
+                "window": st.chrome_window,
+            });
+            #[cfg(feature = "wayland")]
+            if let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) {
+                obj["embedded_wayland"] = serde_json::json!({
+                    "socket": server.socket_name(),
+                    "clients": server.clients(),
+                    "toplevel_mapped": server.toplevel_mapped(),
+                });
+            }
+            obj
+        });
         let state = serde_json::json!({
             "ts": std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1224,15 +1384,13 @@ impl ViewerApp {
                 "event_title": self.service_info.event_title,
             },
             "frames": {"shown": self.scheduler.shown, "dropped": self.scheduler.dropped},
+            // Web tile texture (CEF / embedded-Wayland Chrome): size
+            // and frame serial, so a harness can tell frames are
+            // flowing without a screenshot. (0, 0) / 0 = no frame yet.
+            "web_tile": {"width": self.web_size.0, "height": self.web_size.1, "frame_serial": self.web_frame_serial},
             "fps": fps,
             "audio": {"rate": self.audio_rate, "channels": self.audio_channels},
-            "chrome": chrome_state.as_ref().map(|st| serde_json::json!({
-                "active": true,
-                "running": st.running,
-                "current_url": st.current_url,
-                "last_error": st.last_error,
-                "window": st.chrome_window,
-            })),
+            "chrome": chrome_json,
             "backends": {
                 "cef": self.cef_available,
                 "chrome": self.chrome_available,
@@ -1301,7 +1459,30 @@ impl eframe::App for ViewerApp {
         self.drain_events(ctx);
         // Upload a new web frame, if CEF painted one (CEF backend only;
         // separate-window backends show a placeholder, not a tile).
+        // The embedded Wayland server publishes Chrome's frames the
+        // same way, into the same `web` texture slot.
         if self.current_web.is_some() && !self.is_external_window_channel() {
+            #[cfg(feature = "wayland")]
+            if let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) {
+                if let Some((w, h, rgba, serial)) = server.latest_frame(self.web_frame_serial) {
+                    self.web_frame_serial = serial;
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    let same_size =
+                        self.web_texture.is_some() && self.web_size == (w, h);
+                    if same_size {
+                        if let Some(tex) = self.web_texture.as_mut() {
+                            tex.set(image, egui::TextureOptions::default());
+                        }
+                    } else {
+                        self.web_size = (w, h);
+                        self.web_texture =
+                            Some(ctx.load_texture("web", image, egui::TextureOptions::default()));
+                    }
+                }
+            }
             #[cfg(feature = "cef")]
             if let Some(web) = &self.web {
                 if let Some((w, h, bgra, serial)) = web.latest_frame(self.web_frame_serial) {

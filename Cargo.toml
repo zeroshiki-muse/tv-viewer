@@ -29,6 +29,11 @@ license = "GPL-3.0-or-later AND CC0-1.0"
 default = []
 cef = ["dep:cef"]
 servo = []
+# Embedded Wayland server (see src/wayland_embed.rs): tvjp as a
+# Wayland compositor for Chrome, used on Wayland desktops where the
+# X11 window-follow cannot work. Opt-in like cef/servo; the default
+# build stays selenium-chrome + X11 follow only.
+wayland = ["dep:wayland-server", "dep:wayland-protocols", "dep:xkbcommon"]
 
 [dependencies]
 eframe = "0.38"
@@ -49,6 +54,11 @@ libc = "0.2"
 # dlopen for the 1seg player library (see player_lib.rs).
 libloading = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# Embedded Wayland server (feature `wayland` only).
+wayland-server = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["server"], optional = true }
+# XKB keymap for the embedded server's wl_keyboard (libxkbcommon).
+xkbcommon = { version = "0.9", optional = true }
 
 [profile.release]
 opt-level = 2

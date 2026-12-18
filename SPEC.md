@@ -543,12 +543,90 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   ウィンドウも隠れ、復帰すると再表示される (ドライバスレッドが
   500 ms ごとに親の状態を X11 で確認。別ワークスペースに移った
   場合も同様に隠れる)。
-  制限: X11 限定 (Wayland ではウィンドウ操作ができないため連動
-  しない)。フォーカスは親と Chrome で別々 (Chrome 側をクリック
-  すると Chrome にフォーカスが移る)。速いドラッグでは Chrome が
-  一瞬遅れて追従する。装飾除去は xfwm4 で確認済み (プロパティの
-  型を `_MOTIF_WM_HINTS` アトムにしないと xfwm4 は無視する。
-  実装は `src/xwin.rs`、std のみで X11 プロトコルを直接話す)。
+  制限: この方式は X11 限定。Wayland では下の Embedded Wayland
+  Server を使う (`wayland` feature が必要。feature なしのビルド
+  では Wayland で連動しない)。フォーカスは親と Chrome で別々
+  (Chrome 側をクリックすると Chrome にフォーカスが移る)。速い
+  ドラッグでは Chrome が一瞬遅れて追従する。装飾除去は xfwm4 で
+  確認済み (プロパティの型を `_MOTIF_WM_HINTS` アトムにしないと
+  xfwm4 は無視する。実装は `src/xwin.rs`、std のみで X11 プロト
+  コルを直接話す)。
+- **Wayland では Embedded Wayland Server で Chrome をタイルに埋め込む**
+  (2026-12-19, `wayland` feature。問題2の対応)。Wayland では X11 の
+  ウィンドウ操作が使えないため、tvjp 自身が最小限の Wayland サーバに
+  なる (godot_wayland を参考にした方式。Godot 内に Wayland サーバを
+  埋め込むモジュールと同様の発想で、tvjp 内にサーバを埋め込み、Chrome
+  をそのクライアントとして起動して描画を egui のタイルに合成する)。
+  実装は `src/wayland_embed.rs` (wayland-server 0.31 +
+  wayland-protocols 0.32 + xkbcommon。smithay は使っていない — 最小限
+  のプロトコルだけなら wayland-server の直接実装で足り、依存関係と
+  ビルド時間を抑えられるため)。提供するプロトコル: wl_compositor、
+  wl_shm、wl_output、wl_seat (ポインタ + キーボード)、xdg_shell、
+  wl_subcompositor、wl_data_device_manager (スタブ。クリップボード /
+  ドラッグ&ドロップは未実装)。zwp_linux_dmabuf_v1 は提供しないため
+  Chrome は wl_shm のソフトウェアバッファにフォールバックする (この
+  マシンでは動画デコードもソフトウェアのため問題にならない)。
+  Chrome の起動: chromedriver に `WAYLAND_DISPLAY=<tvjp-wayland-<pid>>`
+  と `XDG_RUNTIME_DIR` を渡し、Chrome に `--ozone-platform=wayland`
+  を付ける (chromedriver 経由の起動時に環境変数・引数を渡す。`--app`
+  と `--window-size` は X11 方式と同じ)。ソケットは
+  `$XDG_RUNTIME_DIR/tvjp-wayland-<pid>` (XDG_RUNTIME_DIR が無い場合
+  (SSH 経由の起動など) は `/run/user/<uid>` にフォールバック)。
+  合成: Chrome の wl_surface の shm バッファを読み、RGBA に変換して
+  `web` テクスチャ (CEF と同じスロット) としてタイルに表示する。
+  フレームは toplevel サーフェス (とそのサブサーフェス。親のフレーム
+  にブリット) のものだけを採用し、カーソル用の 24x24 サーフェスなど
+  は採用しない。xdg_toplevel.configure でタイルのサイズを Chrome に
+  伝え、リサイズに追従する (実測: Chrome のサーフェスは configure
+  したサイズより 32x42 px 大きくなる。タイルにはアスペクト比を保って
+  フィットさせる)。入力: タイル上の egui ポインタイベントを
+  wl_pointer (motion / button / axis) に、egui::Key を evdev
+  キーコード (+8 = XKB キーコード) に変換して wl_keyboard に送る。
+  修飾キー (Shift / Ctrl / Alt) は wl_keyboard.modifiers で送る。
+  キーマップは xkbcommon で "us" レイアウトをコンパイルし、memfd
+  経由で渡す。ポインタ・キーボード・出力はクライアントごとに管理する
+  (Chrome はブラウザプロセスと GPU プロセスの 2 クライアントで接続
+  するため、別クライアントのサーフェスにイベントを送ると
+  wayland-backend が panic する)。wl_shm_pool は、バッファが残って
+  いる間は破棄後もマッピングを保持する (Chrome はプールを作って
+  バッファを作った直後にプールを破棄するため)。フレームコールバック
+  (wl_callback.done) は commit ごとに送る (送らないと Chrome が描画
+  を止める)。環境判定: `WAYLAND_DISPLAY` が設定されていれば Wayland
+  方式 (DISPLAY の有無は見ない。GNOME Wayland では DISPLAY=:1
+  (Xwayland) も設定されているため)。`wayland` feature は既定で無効
+  (オプトイン。CEF / Servo と同様)。`make install FEATURES=wayland`
+  で有効化する。feature なしのビルドでは Wayland 環境でも X11 方式
+  のまま (連動しない)。再生そのものは WebDriver の drive_player が
+  行う (X11 方式と同じ)。サーバの起動失敗時は X11 方式にフォール
+  バックする (警告ログを出す)。`tvjp --diagnostics` に `wayland` /
+  `embedded_wayland` を追加。
+  サブサーフェスは wl_subsurface.set_position を追跡し、親フレームへ
+  のブリット位置に使う (位置を無視するとポップアップ類が (0,0) に
+  出る)。`TVJP_DEBUG_STATE` の `chrome` に `embedded_wayland`
+  (ソケット名、接続クライアント数、toplevel のマップ有無) と
+  `web_tile` (タイルテクスチャのサイズとフレームシリアル) を追加し、
+  ハーネスがスクリーンショットなしでフレームの流れを確認できる。
+  検証 (2026-12-19): まずスクラッチのプロトタイプで Chrome
+  (example.com) が 1312x762 で約 30 fps 描画され、800x450 への
+  リサイズ追従とポインタ・キーボード入力を確認。その後、統合した
+  アプリでネストした weston (headless バックエンド、1280x720) 内で
+  確認: TVer 日テレ系・ABEMA NEWS・NHK ONE (NHK G) がいずれも
+  played=true / soundOn=true / fullscreen=true で再生され、タイル
+  テクスチャ (1324x764) のフレームシリアルが進むこと (TVer 1302、
+  ABEMA 1395、NHK ONE 1199)、embedded_wayland はクライアント 2
+  (ブラウザ + GPU プロセス)・toplevel_mapped=true を確認。ワンセグ
+  ch27 も同じ weston 内でライブ再生 (●ロック、320x180、15.0fps、
+  NHK携帯G・東京)。X11 側の回帰も Xvfb :101 のハーネスで確認
+  (TVer / ABEMA NEWS / NHK ONE が played=true、ワンセグ ch27 が
+  ●ロック 15.0fps、スクリーンショットでも確認)。制限: 統合アプリで
+  のタイル上のポインタ・キーボード入力の end-to-end 確認は未実施
+  (テスト環境に入力注入の手段がないため。キーマップ送信とキーコード
+  変換は単体テストで確認済み)。weston-screenshooter は headless /
+  wayland バックエンドのどちらでも撮影できなかったため (前者は幅 0
+  の assertion、後者は unauthorized)、Wayland 側の目視確認は実機
+  デスクトップで Kimura に確認してもらう必要がある。なお、タイルの
+  映像はスクリーンショットではなくフレームシリアルと再生フラグで
+  確認している (egui への描画は CEF と同じテクスチャ経路)。
 - **Servo バックエンドは実装済みだが非採用**。`src/servo.rs` に実装が
   あり、`channels.toml` の `[[web]]` の `backend = "servo"` で選べる (既定のビルドではコンパイルされない。`--features servo` で有効化)。
   プリビルドの servoshell (Servo 0.9.0、nightly) を子プロセスで起動し、

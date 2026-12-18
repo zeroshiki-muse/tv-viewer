@@ -31,6 +31,8 @@ mod receiver;
 #[cfg(feature = "servo")]
 mod servo;
 mod web;
+#[cfg(feature = "wayland")]
+mod wayland_embed;
 mod xwin;
 
 use anyhow::{Context, Result};

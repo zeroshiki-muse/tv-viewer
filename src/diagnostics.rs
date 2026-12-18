@@ -33,6 +33,7 @@ fn build_info() -> Value {
         "features": {
             "cef": cfg!(feature = "cef"),
             "servo": cfg!(feature = "servo"),
+            "wayland": cfg!(feature = "wayland"),
         },
     })
 }
@@ -70,6 +71,10 @@ fn backends() -> Value {
         "rx1seg": receiver::rx1seg_available(),
         "cef": cfg!(feature = "cef"),
         "servo": cfg!(feature = "servo"),
+        "wayland": cfg!(feature = "wayland"),
+        // Would this session use the embedded Wayland server for
+        // Chrome (WAYLAND_DISPLAY set + `wayland` feature)?
+        "embedded_wayland": chrome::use_embedded_wayland(),
     })
 }
 
