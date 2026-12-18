@@ -11,7 +11,7 @@ Servo はフォールバックとして残してある (下記「Webチャンネ
 
 ## 動作環境
 
-- Ubuntu 26.04 (検証環境): RTL-SDR ドングル、FFmpeg 8.0.1、gr-isdbt-jp 1.1 以降が必要
+- Ubuntu 26.04 (検証環境): 1seg 視聴には RTL-SDR ドングル、FFmpeg、gr-isdbt-jp 1.1 以降が必要。FFmpeg / rx1seg がなくても tv-viewer 自体は起動し、Web チャンネルは視聴できる (1seg のみ利用不可。詳細は下記「1seg 再生部 (libtv_player.so)」参照)
 - Web チャンネルには Google Chrome と chromedriver が必要
   (selenium-chrome バックエンド。実 Chrome の Widevine CDM を使う。
   TVer / ABEMA / NHK ONE の DRM 保護ストリームも実 Chrome で見る)。
@@ -41,7 +41,7 @@ Servo はフォールバックとして残してある (下記「Webチャンネ
     tv-viewer/      (このリポジトリ)
     gr-isdbt-jp/    (ビルド済み。build/apps/rx1seg があること)
   ```
-  どれも見つからない場合はエラーを出して終了する。旧 Python フローグラフ用の
+  どれも見つからない場合は 1seg を利用不可とし、tv-viewer 自体は起動して Web チャンネルを視聴できる。1seg チャンネルを選ぶと「rx1segが見つかりません」と表示し、クラッシュしない。旧 Python フローグラフ用の
   `ISDBT_GRISDBT_BUILD` は不要になった。
 - Rust 1.100.1 (`~/.cargo/bin/cargo`)
 
@@ -49,8 +49,19 @@ Servo はフォールバックとして残してある (下記「Webチャンネ
 
 ```sh
 cd ~/tv-viewer
-cargo build --release
+cargo build --workspace --release
 ```
+
+> `--workspace` が必須。ルートはパッケージ兼ワークスペースルートのため、素の `cargo build` では tv-viewer だけがビルドされ、`libtv_player.so` (player クレート) がビルドされない。
+
+### 1seg 再生部 (libtv_player.so) — FFmpeg がなくても起動する
+
+1seg の TS 分離・H.264/AAC 復号・リサンプル・スケール (FFmpeg) は、別クレート `player/` (tv-player 0.1.0) を cdylib (`libtv_player.so`) としてビルドし、メインバイナリは FFmpeg を直接リンクしない。1seg 視聴開始時に `libloading` (dlopen) で読み込む。読み込みに失敗しても tv-viewer 自体は起動し、Web チャンネルは視聴できる。1seg は利用不可となり、その旨を地デジ欄とステータス行に表示する。
+
+- 検索順: `TV_VIEWER_PLAYER_LIB` (指定時はフォールバックなし) → 実行ファイルの隣 (`<exe-dir>/libtv_player.so`) → `<exe-dir>/../lib/tv-viewer/libtv_player.so` → `/usr/lib/tv-viewer/libtv_player.so` → `/usr/local/lib/tv-viewer/libtv_player.so`。ABI バージョンを確認し、合わなければ読み込まない (FFmpeg のバージョン違いは読み込み失敗にとどまり、起動には影響しない)。
+- `make install` はバイナリと一緒に `$(PREFIX)/lib/tv-viewer/libtv_player.so` にインストールする (既定 `~/.local/lib/tv-viewer/`)。
+- VA-API (`--hwaccel vaapi`) も FFmpeg 経由のため、FFmpeg がない場合は VA-API も利用できない。
+- ライセンス境界は維持する: FFmpeg は LGPL、tv-viewer の Rust コードは CC0、rx1seg は GPL の別プロセス。
 
 CEF は初回ビルド時に自動でダウンロードされる (`~/.local/share/cef` に置くと
 次回以降のビルドが速くなる。`cef-rs` リポジトリの `export-cef-dir` で作れる)。
@@ -558,9 +569,9 @@ DRM やコーデックの問題を解決するものではなく、モバイル�
   TS を FIFO 経由で渡す。TMCC ロックは子プロセスの stdout の
   `RX1SEG LOCKED` / `RX1SEG UNLOCKED` 行で検出する。
   `FileReceiver` はファイル再生用。
-- `src/player.rs` — ffmpeg-next で TS を分離・復号。映像 H.264 → RGB24、
-  音声 AAC → f32 ステレオ 48kHz。arib クレートで SDT からサービス名を取得し、
-  TS バイトを tee して arib パーサにも流す。
+- `player/` (tv-player 0.1.0、cdylib `libtv_player.so`) — FFmpeg (ffmpeg-next) で TS を分離・復号。映像 H.264 → RGB24、音声 AAC → f32 ステレオ 48kHz。arib クレートで SDT からサービス名を取得し、TS バイトを tee して arib パーサにも流す。C ABI (`tv_player_start` / `tv_player_stop` / `tv_player_stats` / `tv_save_png`、ABI バージョン 1) でメインバイナリとやり取りする。
+- `src/player_lib.rs` — `libloading` (dlopen) で `libtv_player.so` を読み込む。読み込みに失敗した場合は 1seg を無効化し、その旨を表示する。
+- `src/player.rs` — 再生の型 (`StreamInfo` / `VideoFrame` / `AudioChunk` / `PlayerEvent` / `VideoScheduler`) と、`.so` への薄いラッパー (`Player`)。FFmpeg を直接リンクしない。
 - `src/app.rs` — eframe UI: チャンネル一覧、映像、番組情報、ロック状態、再生/停止、音声モード、Web チャンネル。
 - `src/web.rs` — CEF (Chromium Embedded Framework) の Web ブラウザ。
   オフスクリーン描画で BGRA フレームを受け取り、音声は PCM で cpal へ。

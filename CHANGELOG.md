@@ -1,5 +1,15 @@
 # CHANGELOG — tv-viewer 開発の経緯
 
+## 1seg 再生部の動的分離 libtv_player.so (2026-12-18)
+
+- 目的: FFmpeg / rx1seg がない環境でも tv-viewer が起動し、Web チャンネルを視聴できるようにする (deb パッケージ化の準備。deb 自体の作成は別途)。
+- 分離 (player/ クレート + src/player_lib.rs + src/player.rs 縮小): FFmpeg に依存するコード (TS 分離・H.264/AAC 復号・リサンプル・スケール・VA-API・arib SI 処理) を別クレート `player/` (tv-player 0.1.0) に切り出し、cdylib `libtv_player.so` としてビルド。メインバイナリは libav* を直接リンクせず (ldd で確認: 0件)、1seg 視聴開始時に libloading (dlopen) で読み込む。C ABI は `tv_player_abi_version` (=1) / `tv_player_start` / `tv_player_stop` / `tv_player_stats` / `tv_save_png`。コールバック (7関数ポインタ) と統計構造体 (4×u64) は `#[repr(C)]` で両側でサイズを表明するテストあり。パニックは境界を越えない (catch_unwind)。`cargo build --release` だけでは cdylib がビルドされない (ルートがパッケージ兼ワークスペースルートのため素の cargo build は tv-viewer だけをビルドする) ため、Makefile の build は `cargo build --workspace --release` にした。
+- 読み込み: `TV_VIEWER_PLAYER_LIB` (指定時はフォールバックなし) → 実行ファイルの隣 → `<exe-dir>/../lib/tv-viewer/` → `/usr/lib/tv-viewer/` → `/usr/local/lib/tv-viewer/`。ABI バージョンを確認し、合わなければ読み込まない。`make install` は `$(PREFIX)/lib/tv-viewer/libtv_player.so` にインストールする。
+- FFmpeg 不在時の動作: 起動する。地デジ欄に「(FFmpegなしのため利用不可)」、1seg 選択時はステータス行に「1segを利用できません (FFmpegが見つかりません)。Webチャンネルは利用できます。」を表示し、クラッシュしない。ヘッドレス `--play-file` では「1segを利用できません: ... dlopen ...」のエラーを出して終了する。VA-API も FFmpeg 経由のため利用できない。
+- rx1seg 不在時の動作: 起動する。地デジ欄に「(rx1segなしのため利用不可)」、1seg 選択時は「受信開始に失敗: rx1segが見つかりません。gr-isdbt-jpをインストールするか、ISDBT_RX1SEGを設定してください。Webチャンネルは利用できます。」を表示し、クラッシュしない。rx1seg の検索順は従来通り (ISDBT_RX1SEG → PATH → 実行ファイル相対 → カレント相対)。`rx1seg_available()` で事前に判定し、見つからない場合は受信を開始しない (チューナーを使わない)。
+- 検証 (Xvfb :98/:99): cargo test --workspace --release 44 passed (tv-player 2 + tv-viewer 42)、0 failed、6 ignored (既存の ignore 付き統合テスト)。録画 ch27 TS ヘッドレス復号 424 フレーム (packets=1108、audio 663、NHK携帯G・東京)。DRM 軽量化テスト PASS (101.32 秒)。GUI (FFmpeg あり): 1seg ch27 ライブ 15.0fps (●ロック)、TVer 日テレ系再生 (driver played=true, fullscreen=true)。GUI (FFmpeg なし: TV_VIEWER_PLAYER_LIB=/nonexistent): 起動し TVer 再生、地デジ欄に利用不可表示、ch27 選択でステータス行に日本語メッセージ、クラッシュなし。GUI (rx1seg なし: バイナリを別ディレクトリにコピーし PATH から /usr/bin を外して実行): 起動し TVer 再生、地デジ欄に利用不可表示、ch27 選択で「rx1segが見つかりません」表示、クラッシュなし、rx1seg プロセスは起動しない。いずれも通常のウィンドウクローズで終了し、chromedriver / Chrome の残存なし。
+- 既知の問題 (今回の範囲外、別途調査): SIGTERM でメインバイナリを終了させた場合、終了処理 (Drop による chromedriver 終了) が走らず chromedriver + Chrome が孤児として残ることを 2026-12-18 のテストで 2回再現確認した。ウィンドウを閉じる通常の終了ではクリーンアップされ、残存はない。孤児修正 (13cd0f6) の検証では SIGTERM がカバーされているとされていたが、今回の再現では再現しなかったため、別途調査が必要 (注: この分離では終了パスに触れていない)。
+
 ## 孤児プロセス問題の修正 (2026-12-18)
 
 - 症状: tv-viewer を終了しても、tv-viewer が起動した chromedriver と
