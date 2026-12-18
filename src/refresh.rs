@@ -307,7 +307,7 @@ fn refresh_abema(backend: &mut ChromeBackend) -> Result<(String, usize)> {
 /// "ABEMA" (abema-anime, アニメ). "ABEMA NEWS" is the channel's
 /// brand name, so it stays.
 /// "コメディ"/"ロマンス" -> ドラマ; "麻雀"/"将棋" -> ゲーム;
-/// "SPORTS"/"格闘"/"プロレス"/"競輪"/"オートレース" -> スポーツ;
+/// "SPORTS"/"格闘"/"プロレス"/"競輪"/"オートレース"/"BOATRACE"/"ボートレース" -> スポーツ;
 /// "HIPHOP" -> 音楽. These new rules come after ドラマ/アニメ/NEWS,
 /// so "アニメ" still wins over "コメディ" (e.g. ラブコメアニメ).
 /// The new keywords are not stripped from the name (stripping them
@@ -451,6 +451,8 @@ fn genre_name(name: &str) -> (Option<&'static str>, String) {
         || base.contains("プロレス")
         || base.contains("競輪")
         || base.contains("オートレース")
+        || base.contains("BOATRACE")
+        || base.contains("ボートレース")
     {
         (Some("スポーツ"), tidy(&base))
     } else if base.contains("釣り") {
@@ -1285,6 +1287,14 @@ mod tests {
         assert_eq!(
             genre_name("競輪・オートレースチャンネル"),
             (Some("スポーツ"), "競輪・オートレース".to_string())
+        );
+        assert_eq!(
+            genre_name("BOATRACEチャンネル"),
+            (Some("スポーツ"), "BOATRACE".to_string())
+        );
+        assert_eq!(
+            genre_name("ボートレースチャンネル"),
+            (Some("スポーツ"), "ボートレース".to_string())
         );
         assert_eq!(
             genre_name("HIPHOPチャンネル"),
