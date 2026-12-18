@@ -1,5 +1,13 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## Wayland マルチディスプレイでの表示 (問題3の調査) (2026-12-19)
+
+- 問題3の調査のみ (コードの修正なし)。Kimura の指摘は推測 (「かもしれない？ (別の条件かも)」) で、原因の特定が目的。
+- 前提: Kimura の実セッションのディスプレイは 2026-12-19 時点で 1 台のみ (VGA-1、DELL U2211H、1920x1080@60、scale 1.0)。マルチディスプレイの条件自体が現在の実機には存在しない。
+- コード調査: src/main.rs は ViewportBuilder に with_transparent を指定しておらず (既定は不透明)、clear_color のオーバーライド・半透明テーマ・副ビューポートもない。eframe 0.38.0 の clear_color 既定値は alpha 180 だが、transparent が false の場合は egui-wgpu が alpha モード Auto (実質 Opaque) を選ぶため無視される。マルチディスプレイで透明になる既知の上流の問題は見つからなかった (eframe #9296 の occluded 時の空ウィンドウは副ビューポートの話で tvjp には無関係)。
+- 検証 (weston 14.0.2、X11 バックエンド、Xvfb :100、2 出力: 1280x800 scale 1 + 1024x768 scale 2、背景を純緑に設定): 出力 2 (scale 2)・出力 1 (scale 1) のどちらで起動してもウィンドウは不透明に描画され、出力 2 → 出力 1 へのドラッグ移動後も不透明だった。ウィンドウ内の緑は ●ロック表示のみ。制限: X11 バックエンドでは出力 1 → 出力 2 へのライブ移動の確認ができていない (ドラッグ中のポインタが出力境界で止まる)。Mutter 実機でのマルチディスプレイ確認も未実施。
+- ドキュメント: SPEC.md に「Wayland マルチディスプレイでの表示 (問題3の調査、2026-12-19)」節を追加。README.md は変更なし (Wayland 対応の状況は変わっていないため)。
+
 ## deb パッケージ (2026-12-19)
 
 - channels.toml のシステム既定パスに対応: 探索順に `/usr/share/tvjp/channels.toml` を追加 (--channels 引数 → ./channels.toml → ~/tvjp/channels.toml → /usr/share/tvjp/channels.toml → 実行ファイルの隣)。システム既定から読み込んだ場合は GUI 起動時に初回だけ ~/tvjp/channels.toml へコピーし、以後はユーザー側のコピーを使う (`src/config.rs` の `writable_config`。コピー失敗時は警告ログを出して読み取り専用で継続し、クラッシュしない)。ヘッドレスモードではコピーしない。テスト 9 件を追加 (探索順、コピー動作、失敗時のフォールバック)。実装中に既存テスト `missing_channels_arg_falls_back_to_cwd` が `./channels.toml` と `channels.toml` の不一致で失敗したため、cwd_dir に空パスを渡して従来通りの表示に戻した。
