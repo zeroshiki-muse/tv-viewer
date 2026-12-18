@@ -965,14 +965,6 @@ user_agent = "windows-chrome"
 genre = "趣味"
 
 [[web]]
-id = "mahjong-2"
-name = "麻雀2"
-url = "https://abema.tv/now-on-air/mahjong-2"
-backend = "selenium-chrome"
-user_agent = "windows-chrome"
-genre = "趣味"
-
-[[web]]
 id = "shogi"
 name = "将棋"
 url = "https://abema.tv/now-on-air/shogi"
@@ -1074,37 +1066,30 @@ genre = "趣味"
 # page). The lineup changes with the time of day.
 
 [[web]]
-id = "youtube-news-annnewsch"
-name = "ANNnewsCH"
-url = "https://www.youtube.com/watch?v=X83a8OkBV2s"
+id = "youtube-news-weathernews"
+name = "ウェザーニュース"
+url = "https://www.youtube.com/watch?v=6zUPUCSdxn8"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
 id = "youtube-news-ntv-news"
 name = "日テレNEWS"
-url = "https://www.youtube.com/watch?v=MIE0mPbOpiA"
+url = "https://www.youtube.com/watch?v=vfx-FYOXQTQ"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
 id = "youtube-news-tbsnewsdig"
 name = "TBS NEWS DIG Powered by JNN"
-url = "https://www.youtube.com/watch?v=CZuBQyi3C1s"
+url = "https://www.youtube.com/watch?v=KnsvFvBFrOg"
 backend = "selenium-chrome"
 genre = "ニュース"
 
 [[web]]
-id = "youtube-news-weathernews"
-name = "ウェザーニュース"
-url = "https://www.youtube.com/watch?v=R1NhIcbnSm0"
-backend = "selenium-chrome"
-genre = "ニュース"
-
-[[web]]
-id = "youtube-news-htbnews"
-name = "HTB北海道ニュース"
-url = "https://www.youtube.com/watch?v=KKe1X-WhGoE"
+id = "youtube-news-annnewsch"
+name = "ANNnewsCH"
+url = "https://www.youtube.com/watch?v=bFMSMAGmxSo"
 backend = "selenium-chrome"
 genre = "ニュース"
 
