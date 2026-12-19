@@ -45,6 +45,8 @@ toml = "1"
 anyhow = "1"
 # HTTP client for the Wikipedia anime check (refresh only).
 ureq = "3"
+# Unzip a downloaded chromedriver (Chrome for Testing zip).
+zip = "9"
 log = "0.4"
 env_logger = "0.11"
 # Selenium / WebDriver (real Google Chrome for DRM services).

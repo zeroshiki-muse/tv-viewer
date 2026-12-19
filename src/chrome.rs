@@ -240,9 +240,14 @@ pub fn browser_kind() -> Option<BrowserKind> {
     browser_binary().map(|b| b.kind)
 }
 
-/// Path to chromedriver, for the resolved browser
-/// (`TVJP_CHROMEDRIVER` wins; the old `TV_VIEWER_CHROMEDRIVER` is
-/// still read as a fallback).
+/// Path to the first chromedriver candidate, for the resolved
+/// browser (`TVJP_CHROMEDRIVER` wins; the old
+/// `TV_VIEWER_CHROMEDRIVER` is still read as a fallback). This is
+/// the pure search, with no version check and no download: the
+/// driver the backend actually spawns comes from
+/// [`ensure_chromedriver`], which takes the first candidate whose
+/// major version matches the browser's and otherwise downloads a
+/// matching driver (see below).
 ///
 /// Google Chrome: `~/.local/bin/chromedriver` (the official
 /// Chrome-for-Testing build), then the driver shipped with tvjp
@@ -261,11 +266,21 @@ pub fn browser_kind() -> Option<BrowserKind> {
 /// which execs the snap's own chromedriver) IS the right driver for
 /// the snap Chromium, so it is preferred here;
 /// `/snap/bin/chromium.chromedriver` next, then any chromedriver on
-/// PATH.
+/// PATH. (The snap's own chromedriver cannot drive Google Chrome at
+/// all: the snap confinement hides /opt/google/chrome/chrome from
+/// it, so a session fails with "no chrome binary". That is why it
+/// is never a Chrome candidate. Verified 2026-12-19.)
 pub fn chromedriver_binary() -> Option<String> {
+    chromedriver_candidates().into_iter().next()
+}
+
+/// All chromedriver candidates in priority order (same inputs as
+/// [`chromedriver_binary`]); [`ensure_chromedriver`] walks this
+/// list checking versions, so the pure search stays testable here.
+pub fn chromedriver_candidates() -> Vec<String> {
     let exe = std::env::current_exe().ok();
     let exe_dir = exe.as_ref().and_then(|p| p.parent());
-    resolve_chromedriver_binary(
+    resolve_chromedriver_candidates(
         browser_kind(),
         crate::config::env_var_fallback("TVJP_CHROMEDRIVER", "TV_VIEWER_CHROMEDRIVER").as_deref(),
         std::env::var_os("HOME").as_deref().map(Path::new),
@@ -278,6 +293,9 @@ pub fn chromedriver_binary() -> Option<String> {
 /// Pure search logic for [`chromedriver_binary`], factored out for
 /// testing (the exe dir and the system path are injectable so tests
 /// can use temporary directories instead of the real install).
+/// Kept for the existing tests; new code uses
+/// [`resolve_chromedriver_candidates`].
+#[cfg(test)]
 fn resolve_chromedriver_binary(
     kind: Option<BrowserKind>,
     env_override: Option<&str>,
@@ -286,27 +304,53 @@ fn resolve_chromedriver_binary(
     system: &Path,
     path_var: Option<&std::ffi::OsStr>,
 ) -> Option<String> {
+    resolve_chromedriver_candidates(kind, env_override, home, exe_dir, system, path_var)
+        .into_iter()
+        .next()
+}
+
+/// Pure candidate search: every chromedriver that could serve the
+/// resolved browser, in priority order (same order as the old
+/// first-match search). Duplicates are dropped so a path found
+/// twice (e.g. the snap stub via both its hardcoded path and PATH)
+/// is listed once.
+fn resolve_chromedriver_candidates(
+    kind: Option<BrowserKind>,
+    env_override: Option<&str>,
+    home: Option<&Path>,
+    exe_dir: Option<&Path>,
+    system: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Vec<String> {
     // 1. Explicit override (either browser).
     if let Some(p) = env_override.filter(|p| !p.is_empty()) {
-        return Some(p.to_string());
+        return vec![p.to_string()];
     }
+    let mut out: Vec<String> = Vec::new();
+    let push = |out: &mut Vec<String>, p: String| {
+        if !out.iter().any(|q| q == &p) {
+            out.push(p);
+        }
+    };
     match kind {
         Some(BrowserKind::Chromium) => {
             // 2. The snap stub IS the chromium driver.
             if Path::new("/usr/bin/chromedriver").is_file() {
-                return Some("/usr/bin/chromedriver".to_string());
+                push(&mut out, "/usr/bin/chromedriver".to_string());
             }
             if Path::new("/snap/bin/chromium.chromedriver").is_file() {
-                return Some("/snap/bin/chromium.chromedriver".to_string());
+                push(&mut out, "/snap/bin/chromium.chromedriver".to_string());
             }
-            find_on_path("chromedriver", path_var)
+            if let Some(p) = find_on_path("chromedriver", path_var) {
+                push(&mut out, p);
+            }
         }
         _ => {
             // 2. User-local official chromedriver.
             if let Some(home) = home {
                 let p = home.join(".local/bin/chromedriver");
                 if p.is_file() {
-                    return Some(p.to_string_lossy().into_owned());
+                    push(&mut out, p.to_string_lossy().into_owned());
                 }
             }
             // 3. The driver shipped with tvjp:
@@ -322,23 +366,24 @@ fn resolve_chromedriver_binary(
             if let Some(dir) = exe_dir {
                 let p = dir.join("../lib/tvjp/chromedriver");
                 if p.is_file() && !is_snap_stub(&p) {
-                    return Some(p.to_string_lossy().into_owned());
+                    push(&mut out, p.to_string_lossy().into_owned());
                 }
             }
             if system.is_file() && !is_snap_stub(system) {
-                return Some(system.to_string_lossy().into_owned());
+                push(&mut out, system.to_string_lossy().into_owned());
             }
             // 4. PATH, skipping the Ubuntu chromium-snap stub.
-            let path_var = path_var?;
-            for dir in std::env::split_paths(path_var) {
-                let p = dir.join("chromedriver");
-                if p.is_file() && !is_snap_stub(&p) {
-                    return Some(p.to_string_lossy().into_owned());
+            if let Some(path_var) = path_var {
+                for dir in std::env::split_paths(path_var) {
+                    let p = dir.join("chromedriver");
+                    if p.is_file() && !is_snap_stub(&p) {
+                        push(&mut out, p.to_string_lossy().into_owned());
+                    }
                 }
             }
-            None
         }
     }
+    out
 }
 
 /// True if `path` is the Ubuntu chromium-snap stub script (starts with a
@@ -353,12 +398,310 @@ fn is_snap_stub(path: &Path) -> bool {
     head.starts_with(b"#!") && head.windows(4).any(|w| w == b"snap")
 }
 
+/// `<chromedriver> --version` -> "159.0.8154.59" (None if it
+/// cannot run or prints no version). The snap stub
+/// (`/usr/bin/chromedriver`) execs the snap, so this takes ~1 s
+/// for it; it is only run while resolving the driver at backend
+/// start, not on every channel switch.
+pub fn driver_version(path: &str) -> Option<String> {
+    let out = Command::new(path).arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Major version of a dotted version ("159.0.8154.59" -> 159).
+fn major_of(version: &str) -> Option<u32> {
+    version.split('.').next()?.parse().ok()
+}
+
+/// True when the driver and the browser share a major version
+/// (chromedriver only supports the same major; the patch number
+/// need not match).
+fn major_matches(driver_version: &str, browser_version: &str) -> bool {
+    match (major_of(driver_version), major_of(browser_version)) {
+        (Some(d), Some(b)) => d == b,
+        _ => false,
+    }
+}
+
+/// Selenium Manager's cache layout for a downloaded chromedriver:
+/// `~/.cache/selenium/chromedriver/linux64/<version>/chromedriver`.
+/// (Selenium Manager is what the Python/Java Selenium clients use.
+/// thirtyfour's own manager instead caches under
+/// `~/.cache/thirtyfour/drivers/...`, so tvjp downloads into the
+/// Selenium layout on purpose: a driver fetched by Selenium, or by
+/// tvjp, is found by the other. See the thirtyfour note in SPEC.md.)
+pub fn selenium_cached_driver_path(home: &Path, version: &str) -> PathBuf {
+    home.join(".cache")
+        .join("selenium")
+        .join("chromedriver")
+        .join("linux64")
+        .join(version)
+        .join("chromedriver")
+}
+
+/// Newest cached driver under the Selenium layout whose major
+/// version matches `chrome_major`, if any. The cached binary is
+/// re-checked with `--version`: a directory name alone is not
+/// trusted, since a partial download could leave a stale name
+/// behind.
+fn find_cached_driver(home: &Path, chrome_major: u32) -> Option<PathBuf> {
+    let base = home
+        .join(".cache")
+        .join("selenium")
+        .join("chromedriver")
+        .join("linux64");
+    let entries = std::fs::read_dir(&base).ok()?;
+    let mut best: Option<(Vec<u32>, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let version = entry.file_name().to_string_lossy().into_owned();
+        if major_of(&version) != Some(chrome_major) {
+            continue;
+        }
+        let candidate = selenium_cached_driver_path(home, &version);
+        if !candidate.is_file() {
+            continue;
+        }
+        if driver_version(&candidate.to_string_lossy())
+            .as_deref()
+            .and_then(major_of)
+            != Some(chrome_major)
+        {
+            continue;
+        }
+        let key: Vec<u32> = version
+            .split('.')
+            .map(|t| t.parse().unwrap_or(0))
+            .collect();
+        if best.as_ref().map(|(k, _)| &key > k).unwrap_or(true) {
+            best = Some((key, candidate));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Chrome for Testing metadata: build ("159.0.8154") -> latest
+/// patch chromedriver version for that build.
+const CFT_LATEST_PATCH_URL: &str =
+    "https://googlechromelabs.github.io/chrome-for-testing/latest-patch-versions-per-build.json";
+
+/// Zip download URL for a Chrome-for-Testing chromedriver version.
+fn cft_driver_zip_url(version: &str) -> String {
+    format!(
+        "https://storage.googleapis.com/chrome-for-testing-public/{version}/linux64/chromedriver-linux64.zip"
+    )
+}
+
+/// Look up the latest patch chromedriver version for `build`
+/// ("159.0.8154") in a `latest-patch-versions-per-build.json`
+/// document. Pure (no network), so tests can feed a sample.
+fn latest_patch_version(doc: &serde_json::Value, build: &str) -> Option<String> {
+    doc.get("builds")?
+        .get(build)?
+        .get("version")?
+        .as_str()
+        .map(|s| s.to_string())
+}
+
+/// Extract `chromedriver-linux64/chromedriver` from a
+/// Chrome-for-Testing zip into `dest` (creating parent dirs) and
+/// mark it executable. Pure except for the filesystem write, so
+/// tests can feed a small in-memory zip instead of the network.
+fn extract_chromedriver_zip(zip_bytes: &[u8], dest: &Path) -> Result<()> {
+    use std::io::Cursor;
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
+        .context("downloaded chromedriver is not a valid zip")?;
+    let mut entry = archive
+        .by_name("chromedriver-linux64/chromedriver")
+        .context("chromedriver zip has no chromedriver-linux64/chromedriver entry")?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let mut out = std::fs::File::create(dest)
+        .with_context(|| format!("cannot write {}", dest.display()))?;
+    std::io::copy(&mut entry, &mut out).context("cannot extract chromedriver")?;
+    drop(out);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("cannot chmod {}", dest.display()))?;
+    }
+    Ok(())
+}
+
+/// Download the chromedriver matching `chrome_version` into the
+/// Selenium cache
+/// (`~/.cache/selenium/chromedriver/linux64/<version>/chromedriver`)
+/// and return its path. The version comes from the Chrome for
+/// Testing "latest patch per build" index; when the build is not
+/// listed there (or the index cannot be fetched), the exact browser
+/// version is tried instead, since Chrome for Testing usually
+/// publishes a driver for it. A cached binary for the resolved
+/// version is reused without any network access, and the
+/// downloaded binary is verified with `--version` before it is
+/// trusted.
+fn download_chromedriver(chrome_version: &str, home: &Path) -> Result<PathBuf> {
+    let build = chrome_version
+        .split('.')
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(".");
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(180)))
+            .build(),
+    );
+    let resolved_version = match agent.get(CFT_LATEST_PATCH_URL).call() {
+        Ok(resp) => {
+            let text = resp
+                .into_body()
+                .read_to_string()
+                .context("cannot read Chrome-for-Testing version index")?;
+            let doc: serde_json::Value = serde_json::from_str(&text)
+                .context("cannot parse Chrome-for-Testing version index")?;
+            latest_patch_version(&doc, &build).unwrap_or_else(|| {
+                log::warn!(
+                    "chrome: no chromedriver listed for build {build}; trying the exact browser version {chrome_version}"
+                );
+                chrome_version.to_string()
+            })
+        }
+        Err(e) => {
+            log::warn!(
+                "chrome: cannot fetch Chrome-for-Testing version index ({e}); trying the exact browser version {chrome_version}"
+            );
+            chrome_version.to_string()
+        }
+    };
+    let dest = selenium_cached_driver_path(home, &resolved_version);
+    if dest.is_file() {
+        // Already downloaded (by Selenium or an earlier run):
+        // reuse it when its major still matches, without
+        // downloading again.
+        if driver_version(&dest.to_string_lossy())
+            .as_deref()
+            .and_then(major_of)
+            == major_of(chrome_version)
+        {
+            log::info!(
+                "chrome: reusing cached chromedriver {resolved_version} at {}",
+                dest.display()
+            );
+            return Ok(dest);
+        }
+        let _ = std::fs::remove_file(&dest);
+    }
+    let url = cft_driver_zip_url(&resolved_version);
+    log::info!("chrome: downloading chromedriver {resolved_version} from {url}");
+    let zip_bytes = agent
+        .get(&url)
+        .call()
+        .with_context(|| format!("cannot download chromedriver {resolved_version}"))?
+        .into_body()
+        .with_config()
+        // The zip is ~15 MB, over ureq's 10 MB default body limit.
+        .limit(64 * 1024 * 1024)
+        .read_to_vec()
+        .context("cannot read chromedriver download")?;
+    extract_chromedriver_zip(&zip_bytes, &dest)?;
+    let got = driver_version(&dest.to_string_lossy());
+    if got.as_deref().and_then(major_of) != major_of(chrome_version) {
+        let _ = std::fs::remove_file(&dest);
+        anyhow::bail!(
+            "downloaded chromedriver reports version {got:?}, expected major {}",
+            major_of(chrome_version).unwrap_or(0)
+        );
+    }
+    log::info!(
+        "chrome: downloaded chromedriver {resolved_version} to {}",
+        dest.display()
+    );
+    Ok(dest)
+}
+
+/// Resolve the chromedriver to spawn: the first candidate whose
+/// major version matches the browser's, else a cached download in
+/// the Selenium layout, else a fresh download from Chrome for
+/// Testing. On download failure the best available candidate is
+/// used anyway (with a warning) instead of failing outright: a
+/// mismatched driver fails later at session creation with
+/// chromedriver's own version error, which is clearer than having
+/// no driver at all. Returns None only when no candidate exists
+/// and the download failed (or the browser version is unknown and
+/// there is no candidate at all).
+pub fn ensure_chromedriver() -> Option<String> {
+    let candidates = chromedriver_candidates();
+    let Some(chrome_ver) = chrome_version() else {
+        log::warn!(
+            "chrome: cannot determine browser version; using first chromedriver candidate unchecked"
+        );
+        return candidates.into_iter().next();
+    };
+    let Some(chrome_major) = major_of(&chrome_ver) else {
+        log::warn!(
+            "chrome: cannot parse browser version {chrome_ver:?}; using first chromedriver candidate unchecked"
+        );
+        return candidates.into_iter().next();
+    };
+    for cand in &candidates {
+        match driver_version(cand) {
+            Some(dv) if major_matches(&dv, &chrome_ver) => {
+                log::info!("chrome: chromedriver {dv} matches browser {chrome_ver} ({cand})");
+                return Some(cand.clone());
+            }
+            Some(dv) => {
+                log::warn!(
+                    "chrome: skipping chromedriver {cand} (driver {dv} vs browser {chrome_ver}: major mismatch)"
+                );
+            }
+            None => {
+                log::warn!("chrome: skipping chromedriver {cand} (cannot run --version)");
+            }
+        }
+    }
+    // No candidate matches: reuse a cached download, else download.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(home) = &home {
+        if let Some(cached) = find_cached_driver(home, chrome_major) {
+            log::info!(
+                "chrome: using cached chromedriver {} for browser {chrome_ver}",
+                cached.display()
+            );
+            return Some(cached.to_string_lossy().into_owned());
+        }
+        match download_chromedriver(&chrome_ver, home) {
+            Ok(p) => return Some(p.to_string_lossy().into_owned()),
+            Err(e) => {
+                log::warn!(
+                    "chrome: chromedriver download failed: {e:#}; falling back to the best available candidate"
+                );
+            }
+        }
+    } else {
+        log::warn!("chrome: HOME is unset; cannot use the download cache");
+    }
+    // Last resort: the first candidate even though it mismatches.
+    if let Some(first) = candidates.into_iter().next() {
+        log::warn!(
+            "chrome: using mismatched chromedriver {first} as a last resort (browser {chrome_ver})"
+        );
+        return Some(first);
+    }
+    None
+}
+
 /// Is the selenium-chrome backend usable here? Needs a browser binary
-/// (Google Chrome or Chromium) and a chromedriver for it. (On ARM /
+/// (Google Chrome or Chromium) and a chromedriver for it — or a known
+/// browser version, so the download fallback in
+/// [`ensure_chromedriver`] can fetch a matching driver. (On ARM /
 /// non-x86_64 Linux there is no official Google Chrome; Chromium from
 /// the distro is the fallback there.)
 pub fn available() -> bool {
-    chrome_binary().is_some() && chromedriver_binary().is_some()
+    chrome_binary().is_some() && (chromedriver_binary().is_some() || chrome_version().is_some())
 }
 
 /// Is this a Wayland session, where the X11 window-follow cannot
@@ -2426,10 +2769,13 @@ async fn run_driver(
     headless: bool,
     wayland_socket: Option<String>,
 ) {
-    let chromedriver = match chromedriver_binary() {
+    let chromedriver = match ensure_chromedriver() {
         Some(p) => p,
         None => {
-            set_error(&state, "chromedriver not found in PATH".to_string());
+            set_error(
+                &state,
+                "no usable chromedriver found and the download fallback failed (see the log)".to_string(),
+            );
             return;
         }
     };
@@ -3849,5 +4195,210 @@ mod tests {
         kill_descendants(pid);
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn major_of_parses() {
+        assert_eq!(major_of("159.0.8154.107"), Some(159));
+        assert_eq!(major_of("159"), Some(159));
+        assert_eq!(major_of(""), None);
+        assert_eq!(major_of("abc"), None);
+        assert_eq!(major_of("159.0.8154.58"), Some(159));
+    }
+
+    #[test]
+    fn major_matches_patch_difference() {
+        // Patch numbers need not match, only the major.
+        assert!(major_matches("159.0.8154.59", "159.0.8154.107"));
+        assert!(major_matches("159.0.8154.112", "159.0.8154.58"));
+        assert!(!major_matches("158.0.8154.59", "159.0.8154.107"));
+        assert!(!major_matches("", "159.0.8154.107"));
+    }
+
+    #[test]
+    fn selenium_cache_path_layout() {
+        assert_eq!(
+            selenium_cached_driver_path(Path::new("/home/someone"), "159.0.8154.112"),
+            PathBuf::from(
+                "/home/someone/.cache/selenium/chromedriver/linux64/159.0.8154.112/chromedriver"
+            )
+        );
+    }
+
+    #[test]
+    fn latest_patch_version_parses() {
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"timestamp":"2026-12-19T00:00:00.000Z","builds":{
+                "159.0.8154":{"version":"159.0.8154.112","revision":"1739869"},
+                "158.0.3987":{"version":"158.0.3987.0","revision":"1234567"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            latest_patch_version(&doc, "159.0.8154"),
+            Some("159.0.8154.112".to_string())
+        );
+        assert_eq!(latest_patch_version(&doc, "157.0.0"), None);
+    }
+
+    /// Write a fake executable chromedriver that reports `version`
+    /// on `--version`, for cache / resolution tests.
+    fn fake_driver(dir: &Path, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("chromedriver");
+        std::fs::write(&p, format!("#!/bin/sh\necho \"ChromeDriver {version} (fake)\"\n"))
+            .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn find_cached_driver_picks_newest_matching_major() {
+        let root = std::env::temp_dir().join(format!(
+            "tvjp-chromedriver-test-cache-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join(".cache/selenium/chromedriver/linux64");
+        // Two matching majors (newest wins), one older major
+        // (ignored for 159), and one directory whose binary lies
+        // about its version (skipped by the --version re-check).
+        for (ver, report) in [
+            ("159.0.8154.59", "159.0.8154.59"),
+            ("159.0.8154.112", "159.0.8154.112"),
+            ("158.0.3987.0", "158.0.3987.0"),
+            ("159.0.8154.99", "158.0.0.0"),
+        ] {
+            let dir = base.join(ver);
+            std::fs::create_dir_all(&dir).unwrap();
+            fake_driver(&dir, report);
+        }
+        assert_eq!(
+            find_cached_driver(&root, 159),
+            Some(selenium_cached_driver_path(&root, "159.0.8154.112"))
+        );
+        assert_eq!(
+            find_cached_driver(&root, 158),
+            Some(selenium_cached_driver_path(&root, "158.0.3987.0"))
+        );
+        assert_eq!(find_cached_driver(&root, 160), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_chromedriver_zip_roundtrip() {
+        // Build a small zip in memory with the Chrome-for-Testing layout.
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("chromedriver-linux64/chromedriver", opts)
+                .unwrap();
+            use std::io::Write;
+            w.write_all(b"fake chromedriver bytes").unwrap();
+            w.start_file("chromedriver-linux64/LICENSE.chromedriver", opts)
+                .unwrap();
+            w.write_all(b"license").unwrap();
+            w.finish().unwrap();
+        }
+        let dest = std::env::temp_dir().join(format!(
+            "tvjp-chromedriver-test-extract-{}/chromedriver",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+        extract_chromedriver_zip(buf.into_inner().as_slice(), &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"fake chromedriver bytes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+        }
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+    }
+
+    #[test]
+    fn chromedriver_candidates_order() {
+        use std::ffi::OsStr;
+        // Scratch tree: <root>/bin (the exe dir) and
+        // <root>/lib/tvjp/chromedriver (the packaged driver), plus a
+        // user-local driver in the fake HOME.
+        let root = std::env::temp_dir().join(format!(
+            "tvjp-chromedriver-test-candidates-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let user = home.join(".local/bin/chromedriver");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "fake user chromedriver").unwrap();
+        let exe_dir = root.join("bin");
+        let packaged = root.join("lib").join("tvjp").join("chromedriver");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+        std::fs::write(&packaged, "fake packaged chromedriver").unwrap();
+        let no_system = root.join("no-such-system-chromedriver");
+        let got = resolve_chromedriver_candidates(
+            Some(BrowserKind::Chrome),
+            None,
+            Some(&home),
+            Some(&exe_dir),
+            &no_system,
+            Some(OsStr::new("/nonexistent-path")),
+        );
+        // User-local first, then the packaged driver (the `..`
+        // component is kept, as in the existing packaged-driver
+        // test); the PATH here has nothing, so the list ends there.
+        assert_eq!(
+            got,
+            vec![
+                user.to_string_lossy().into_owned(),
+                exe_dir
+                    .join("../lib/tvjp/chromedriver")
+                    .to_string_lossy()
+                    .into_owned(),
+            ]
+        );
+        // Env override wins outright and is the only candidate.
+        assert_eq!(
+            resolve_chromedriver_candidates(
+                Some(BrowserKind::Chrome),
+                Some("/custom/chromedriver"),
+                Some(&home),
+                Some(&exe_dir),
+                &no_system,
+                Some(OsStr::new("/nonexistent-path")),
+            ),
+            vec!["/custom/chromedriver".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Real download smoke test (ignored: needs network). Downloads
+    /// the chromedriver matching the installed browser into a
+    /// throwaway HOME and checks the cached binary reports the
+    /// right major. Run with:
+    ///   cargo test --release -- --ignored download_chromedriver_live
+    #[test]
+    #[ignore]
+    fn download_chromedriver_live() {
+        let Some(chrome_ver) = chrome_version() else {
+            return;
+        };
+        let home = std::env::temp_dir().join(format!(
+            "tvjp-chromedriver-test-download-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let path = download_chromedriver(&chrome_ver, &home)
+            .expect("download_chromedriver should succeed with network");
+        assert!(path.is_file());
+        let got = driver_version(&path.to_string_lossy()).expect("downloaded driver --version");
+        assert!(major_matches(&got, &chrome_ver));
+        // A second call reuses the cache (no zip re-download).
+        let again = download_chromedriver(&chrome_ver, &home).expect("cached reuse");
+        assert_eq!(again, path);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
