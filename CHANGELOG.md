@@ -9,6 +9,16 @@
 - Xvfb 下では Wayland セッションが無いため embedded_wayland は無しになるのが期待結果 (X11 経路)。Wayland 経路のライブ確認はネストした weston か実機デスクトップで行う (未実施)。
 - 検証: `cargo build --workspace --release` 成功。`cargo test --workspace --release` は 65 passed (tvjp) + 2 passed (tv-player)、0 failed。録画 ch27 TS ヘッドレス復号は 424 フレーム。DRM 軽量化テスト PASS (66.88 秒)。Xvfb 下の GUI テストは各サービス 1 チャンネルずつ確認。
 
+## Embedded Wayland Server をピクセルパーフェクトに (2026-12-19)
+
+- 「ピクセルパーフェクト」を定義した (SPEC.md): (1) サーフェス==タイル 1:1 (configure サイズがタイル矩形の物理ピクセル数と一致)、(2) 描画 1:1・レターボックスなし (paint_rect==tile_rect)、(3) クリック ±0px (アスペクトフィットによる換算なし)、(4) リサイズ・スケールファクタ変化でも (1)〜(3) が保たれること。
+- 描画を 1:1 にした (`src/app.rs`): Embedded Wayland 経路では 16:9 の `size` への収めをやめ、タイル矩形を有効領域全体とした (`show_web_video_wayland` + `web_tile_rect`)。タイル矩形は物理ピクセルで整数になるようスナップする (幅・高さ × pixels_per_point を四捨五入)。サーフェス==タイルのためテクスチャのアスペクト比がタイルと等しくなり、`fit_to_exact_size` のアスペクトフィットが恒等写像になってレターボックスが消えた。CEF 経路は従来通り 16:9 のまま。`[wl] web tile geometry` ログに `paint_is_tile` を追加。
+- F11 解除時の (16, 34) ズレを直した (`src/wayland_embed.rs`): 埋め込みサーバが zxdg_decoration_manager_v1 (xdg-decoration unstable v1) を提供し、toplevel の装飾を常にサーバーサイドモードに configure する。Chrome は全画面解除後もクライアントサイド装飾を描かず、サーフェスは configure サイズのまま、ビューポート原点は (0, 0) のままになる。0.6.0 の既知の制限は解消。
+- プローブを拡張した (`src/wayland_embed.rs`): ピクセルパターン 1:1 チェック (1px 赤縦線・青横線・マゼンタ 3x3・背景白)、リサイズチェック (途中での set_size)、F11 トグルチェック (`probe_chrome_f11_toggle` 新規) を `probe_run` に追加。プローブページに `overflow:hidden` を付け、パターン用の 2000px 線がスクロールバーを出さないようにした。
+- 検証: `cargo build --workspace --release` 成功 (警告は既存の2件のみ)。`cargo test --workspace --release` は 62 passed (tvjp) + 2 passed (tv-player)、0 failed。ライブ Chrome プローブ 5 件 PASS (46.23 秒)。録画 ch27 TS ヘッドレス復号は 424 フレーム (packets=1108、audio 663、NHK携帯G・東京)。DRM 軽量化テスト PASS (71.52 秒)。ネストした weston (headless、1280x720) の統合アプリで TVer 日テレ系・ABEMA NEWS・NHK ONE がいずれも played=true / soundOn=true / fullscreen=true、タイル 960x470 で target / configured / frame がいずれも 960x470、paint_is_tile=true を確認。X11 回帰 (Xvfb :101): 同じ 3 サービスが played=true / soundOn=true / fullscreen=true、ワンセグ ch27 ライブ再生 (●ロック、320x180、15.0fps、スクリーンショットでも確認)。
+- 未確認: 実機デスクトップでの最終確認は Kimura の作業。特に実機のスケールファクタ (pixels_per_point が 1.0 以外) での 1:1 はプローブ環境では確認できていない。診断手順: `TVJP_DEBUG_STATE` を指定して起動し、`web_tile` (tile_rect / pixels_per_point) と `chrome.embedded_wayland` (target / configured / frame がタイルと一致すること) を見る。`RUST_LOG=debug` で `[wl] web tile geometry` (paint_is_tile=true) を確認できる。
+- deb はリビルドしていない。`make install` はしていない (他ワーカーとの衝突回避)。GitHub リリースは作成していない。
+
 ## 0.6.0 として GitHub リリース (2026-12-19)
 
 - tvjp 0.6.0 の GitHub リリース。deb（`tvjp_0.6.0-1_amd64.deb`、`tvjp-debug_0.6.0-1_all.deb`）を GitHub リリースに添付した。PPA は未定。

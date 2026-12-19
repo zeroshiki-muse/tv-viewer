@@ -764,6 +764,69 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   行う必要がある。なお、タイルの
   映像はスクリーンショットではなくフレームシリアルと再生フラグで
   確認している (egui への描画は CEF と同じテクスチャ経路)。
+  ピクセルパーフェクト (2026-12-19、項目2)。Embedded Wayland Server
+  経由の Chrome について「ピクセルパーフェクト」を次の 4 つで定義する。
+  (1) サーフェス==タイル 1:1: Chrome に configure するサイズ
+  (target / configured) が、タイル矩形の物理ピクセル数
+  (tile_rect × pixels_per_point) と常に一致すること。
+  (2) 描画 1:1・レターボックスなし: テクスチャの描画矩形
+  (paint_rect) がタイル矩形と一致し、描画サイズ (物理ピクセル) が
+  テクスチャ (フレーム) サイズと一致すること。
+  (3) クリック ±0px: タイル上の点がサーフェス座標
+  (点 - タイル左上) × pixels_per_point にそのまま着地すること
+  (アスペクトフィットによる換算なし)。
+  (4) リサイズ・スケールファクタ変化でも (1)〜(3) が保たれること
+  (設定→フレーム→描画の収束で回復する)。
+  実装 (`src/app.rs`): Embedded Wayland 経路では 16:9 の `size` への
+  収めをやめ、タイル矩形を有効領域全体とした
+  (`show_web_video_wayland`)。タイル矩形は物理ピクセルで整数になるよう
+  スナップする (`web_tile_rect`: 幅・高さ (ポイント) ×
+  pixels_per_point を四捨五入し、ポイントに戻して有効領域の中央に置く。
+  余りは片側 1 物理ピクセル未満)。`follow_chrome` はこの矩形から
+  `set_size` を送るため (1) が成り立つ (スナップ済みのため round() は
+  恒等)。テクスチャのアスペクト比はサーフェス==タイルのためタイルと
+  等しく、`fit_to_exact_size` のアスペクトフィットが恒等写像になって
+  (2) が成り立つ。入力変換は引き続き `web_paint_rect` を通すが、収束後
+  は paint_rect==tile_rect のため (3) は恒等写像になる。リサイズ・
+  スケール変化時はタイル矩形が変わって `set_size` が再送され、新しい
+  フレームが来ると (2) が回復する (過渡期は旧フレームが数 px
+  レターボックスになるが、入力は描画矩形を通すためクリックは正しい)。
+  CEF 経路は従来通り 16:9 のタイルのまま (変更なし)。`[wl] web tile
+  geometry` ログに `paint_is_tile` (paint_rect==tile_rect か) を追加し、
+  1:1 の収束をログで確認できる。
+  F11 解除時の (16, 34) ズレ (2026-12-19、項目2): 原因は Chrome の
+  クライアントサイド装飾 (CSD)。全画面を解除すると Chrome が configure
+  サイズの周囲に装飾 (左右 16px、上部 34px、下部 8px) を描き、
+  ビューポート原点が (16, 34) ずれる。対策: 埋め込みサーバが
+  zxdg_decoration_manager_v1 (xdg-decoration unstable v1) を提供し、
+  toplevel の装飾を常にサーバーサイドモードに configure する
+  (`src/wayland_embed.rs`: グローバル提供、get_toplevel_decoration で
+  configure(ServerSide) を送る。Chrome が client_side を要求しても
+  (set_mode / unset_mode) サーバーサイドを再送する。compositor の
+  configure が最終決定)。サーバーサイドモードでは Chrome は装飾を
+  描かないため、全画面解除後もサーフェスは configure サイズのままで
+  ビューポート原点は (0, 0) のままになる。サーバは装飾自体は描かない
+  (タイルには不要)。プローブ `probe_chrome_f11_toggle` で確認: F11
+  解除で fullscreen true→false、outer==inner==1280x720、フレーム
+  1280x720、ボタン中心へのクリックが (200, 330) に着地。F11 再入で
+  fullscreen に戻り同じく確認。
+  検証 (2026-12-19): ライブ Chrome プローブ 5 件 PASS
+  (probe_chrome_app_mode / probe_chrome_start_fullscreen /
+  probe_chrome_tile_size_1324x764 / probe_back_forward /
+  probe_chrome_f11_toggle)。ピクセルパターン 1:1 (1px 赤縦線・青横線・
+  マゼンタ 3x3・背景白がフレームの同一座標に現れること)、リサイズ後
+  (1280x720→960x540、1324x764→1000x600 で inner==フレーム==新サイズ、
+  クリック ±0px) を確認。ネストした weston (headless、1280x720) の
+  統合アプリで TVer 日テレ系・ABEMA NEWS・NHK ONE がいずれも
+  played=true / soundOn=true / fullscreen=true、タイル 960x470 で
+  target / configured / frame がいずれも 960x470、paint_is_tile=true
+  を確認。X11 回帰 (Xvfb :101): 同じ 3 サービスが played=true /
+  soundOn=true / fullscreen=true、ワンセグ ch27 ライブ再生 (●ロック、
+  320x180、15.0fps、スクリーンショットでも確認)。実機デスクトップで
+  の最終確認は未実施 (利用者の作業)。特に実機のスケールファクタ
+  (pixels_per_point が 1.0 以外) での 1:1 はプローブ環境では確認できて
+  いない (プローブは ppp=1.0 のサーバ側のみ。アプリ側のスナップは
+  ppp によらず成り立つ設計だが、実機での確認が必要)。
 - **Servo バックエンドは実装済みだが非採用**。`src/servo.rs` に実装が
   あり、`channels.toml` の `[[web]]` の `backend = "servo"` で選べる (既定のビルドではコンパイルされない。`--features servo` で有効化)。
   プリビルドの servoshell (Servo 0.9.0、nightly) を子プロセスで起動し、

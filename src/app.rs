@@ -923,12 +923,15 @@ impl ViewerApp {
             }
             return;
         }
+        // Embedded Wayland: the tile is pixel-perfect 1:1 (see
+        // `show_web_video_wayland`); the CEF path below keeps the
+        // 16:9 tile.
+        #[cfg(feature = "wayland")]
+        if self.is_embedded_wayland_channel() {
+            self.show_web_video_wayland(ui);
+            return;
+        }
         let Some(tex) = self.web_texture.clone() else {
-            // Embedded Wayland: no frame yet, but the tile rect is
-            // already needed (pending navigate + server configure).
-            if self.is_embedded_wayland_channel() {
-                self.chrome_tile_rect = Some(ui.available_rect_before_wrap());
-            }
             ui.centered_and_justified(|ui| {
                 ui.label("Web読み込み中…");
             });
@@ -972,15 +975,79 @@ impl ViewerApp {
                 self.is_embedded_wayland_channel()
             );
         }
-        if self.is_embedded_wayland_channel() {
-            self.chrome_tile_rect = Some(inner.inner.rect);
-        }
         // Input must be mapped through the painted rect: the
         // texture is letterboxed inside the tile, so tile
         // fractions of the Response rect land off by the
         // letterbox offset. (The X11 backend needs no mapping:
         // Chrome is a separate window there.)
         self.forward_web_input(ui, paint_rect);
+    }
+
+    /// Web video tile for the embedded Wayland server: pixel-perfect
+    /// 1:1 (see SPEC.md). The tile rect is the whole available area,
+    /// snapped to whole physical pixels (`web_tile_rect`), so the
+    /// size sent to the server (`follow_chrome` -> `set_size`) is
+    /// exactly the tile size in physical pixels, and the texture —
+    /// once the server has caught up — has the same aspect as the
+    /// tile, so `fit_to_exact_size` paints it into exactly the tile
+    /// rect with no letterbox: the painted rect equals the tile
+    /// rect, and the input mapping in `forward_web_input_wayland`
+    /// is the identity up to pixels_per_point. During the transient
+    /// after a resize the old frame may still letterbox by a few
+    /// pixels; the input mapping still goes through `web_paint_rect`,
+    /// so clicks stay correct until the new frame arrives.
+    #[cfg(feature = "wayland")]
+    fn show_web_video_wayland(&mut self, ui: &mut egui::Ui) {
+        let tile_rect = self.web_tile_rect(ui);
+        let Some(tex) = self.web_texture.clone() else {
+            // No frame yet, but the tile rect is already needed
+            // (pending navigate + server configure).
+            self.chrome_tile_rect = Some(tile_rect);
+            ui.centered_and_justified(|ui| {
+                ui.label("Web読み込み中…");
+            });
+            return;
+        };
+        let resp = ui.put(
+            tile_rect,
+            egui::Image::new(&tex).fit_to_exact_size(tile_rect.size()),
+        );
+        // The rect the texture is actually painted into (see
+        // `web_paint_rect`): the aspect-fit of the texture into the
+        // tile rect. Once the frame has caught up to the tile size
+        // this equals the tile rect (no letterbox).
+        let paint_rect = self.web_paint_rect(tile_rect.size(), tile_rect);
+        // Geometry probe (debug): tile rect vs painted rect and the
+        // texture size. Logged when the rect or the texture size
+        // changes, so the log stays small. `paint_is_tile` is the
+        // 1:1 check: true once the frame has caught up.
+        let geom_key = (tile_rect, self.web_size);
+        if self.chrome_tile_geom_last != Some(geom_key) {
+            self.chrome_tile_geom_last = Some(geom_key);
+            log::debug!(
+                "[wl] web tile geometry: tile_rect={tile_rect:?} paint_rect={paint_rect:?} paint_is_tile={} img_rect={:?} web_size={:?}",
+                paint_rect == tile_rect,
+                resp.rect,
+                self.web_size
+            );
+        }
+        self.chrome_tile_rect = Some(tile_rect);
+        self.forward_web_input(ui, paint_rect);
+    }
+
+    /// Tile rect for the embedded Wayland path: the whole available
+    /// area, snapped so width/height in physical pixels are integers
+    /// (tile points * pixels_per_point == surface pixels exactly).
+    /// Centered in the available rect; the leftover is under one
+    /// physical pixel per side.
+    #[cfg(feature = "wayland")]
+    fn web_tile_rect(&self, ui: &egui::Ui) -> egui::Rect {
+        let avail = ui.available_rect_before_wrap();
+        let ppp = ui.pixels_per_point();
+        let w_px = (avail.width() * ppp).round().max(1.0);
+        let h_px = (avail.height() * ppp).round().max(1.0);
+        let size = egui::vec2(w_px / ppp, h_px / ppp);
+        egui::Rect::from_center_size(avail.center(), size)
     }
 
     /// Rect the web texture is actually painted into, for input

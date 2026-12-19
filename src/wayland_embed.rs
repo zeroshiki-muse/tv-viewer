@@ -26,7 +26,12 @@
 //!
 //! Protocols offered (the minimum Chrome needs): wl_compositor,
 //! wl_shm, wl_output, wl_seat (pointer + keyboard), xdg_shell,
-//! wl_subcompositor, wl_data_device_manager (stub). Chrome falls
+//! wl_subcompositor, wl_data_device_manager (stub),
+//! zxdg_decoration_manager_v1 (server-side mode, so Chrome draws no
+//! client-side decorations even outside fullscreen — without it,
+//! leaving fullscreen makes Chrome draw its own titlebar and the
+//! viewport origin shifts by (16, 34) inside the surface).
+//! Chrome falls
 //! back to wl_shm software buffers because zwp_linux_dmabuf_v1 is
 //! not offered; video decode is software either way on this
 //! machine. A 24x24 cursor surface and other non-toplevel surfaces
@@ -49,6 +54,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
+use wayland_protocols::xdg::decoration::zv1::server::{
+    zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
@@ -99,6 +109,10 @@ struct Shared {
     last_pointer: (f64, f64),
     clients: usize,
     toplevel_mapped: bool,
+    /// Whether the toplevel is currently fullscreen (mirror of the
+    /// toplevel's state, for the probe: it shows whether an F11 key
+    /// actually toggled fullscreen).
+    fullscreen: bool,
 }
 
 pub enum InputEvent {
@@ -191,6 +205,14 @@ impl EmbeddedServer {
 
     pub fn toplevel_mapped(&self) -> bool {
         self.shared.lock().unwrap().toplevel_mapped
+    }
+
+    /// Whether the toplevel is currently fullscreen.
+    /// (Probe only: the live-Chrome probe uses it to tell whether
+    /// an F11 key actually toggled fullscreen.)
+    #[cfg(test)]
+    pub fn toplevel_fullscreen(&self) -> bool {
+        self.shared.lock().unwrap().fullscreen
     }
 
     /// Tile<->surface sizes for click-offset diagnosis: the size
@@ -313,6 +335,10 @@ struct CompositorState {
     toplevel_surface: Option<WlSurface>,
     /// Client that owns the toplevel surface (input goes to its seat objects).
     toplevel_client: Option<ClientId>,
+    /// Toplevel decoration object (xdg-decoration), if Chrome
+    /// negotiated one. Kept so the server-side configure can be
+    /// re-sent when Chrome asks for another mode.
+    decoration: Option<ZxdgToplevelDecorationV1>,
     xdg_surface_to_wl: HashMap<ObjectId, ObjectId>,
     /// wl_subsurface object id -> its wl_surface object id, so
     /// wl_subsurface.set_position can update that surface's offset.
@@ -377,6 +403,7 @@ fn run_server(
     dh.create_global::<CompositorState, WlSeat, ()>(7, ());
     dh.create_global::<CompositorState, WlOutput, ()>(4, ());
     dh.create_global::<CompositorState, XdgWmBase, ()>(3, ());
+    dh.create_global::<CompositorState, ZxdgDecorationManagerV1, ()>(1, ());
     dh.create_global::<CompositorState, WlSubcompositor, ()>(1, ());
     dh.create_global::<CompositorState, WlDataDeviceManager, ()>(3, ());
     let socket_name = format!("tvjp-wayland-{}", std::process::id());
@@ -402,6 +429,7 @@ fn run_server(
         toplevel: None,
         toplevel_surface: None,
         toplevel_client: None,
+        decoration: None,
         xdg_surface_to_wl: HashMap::new(),
         subsurface_to_surface: HashMap::new(),
         keymap: None,
@@ -747,6 +775,85 @@ impl GlobalDispatch<XdgWmBase, ()> for CompositorState {
         data_init: &mut DataInit<'_, CompositorState>,
     ) {
         data_init.init(resource, ());
+    }
+}
+
+impl GlobalDispatch<ZxdgDecorationManagerV1, ()> for CompositorState {
+    fn bind(
+        _state: &mut CompositorState,
+        _handle: &DisplayHandle,
+        _client: &Client,
+        resource: New<ZxdgDecorationManagerV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, CompositorState>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZxdgDecorationManagerV1, ()> for CompositorState {
+    fn request(
+        state: &mut CompositorState,
+        _client: &Client,
+        _resource: &ZxdgDecorationManagerV1,
+        request: zxdg_decoration_manager_v1::Request,
+        _data: &(),
+        _dhandle: &DisplayHandle,
+        data_init: &mut DataInit<'_, CompositorState>,
+    ) {
+        match request {
+            zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, .. } => {
+                let deco = data_init.init(id, ());
+                // The embedded server draws no decorations itself,
+                // and Chrome must not draw client-side ones either:
+                // a client-side titlebar shifts the viewport origin
+                // by (16, 34) inside the surface and breaks the
+                // surface==viewport mapping the tile relies on.
+                // Server-side mode tells Chrome the compositor owns
+                // decorations, so it draws none and the surface stays
+                // exactly the configure size — including after
+                // leaving fullscreen (F11).
+                deco.configure(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+                state.decoration = Some(deco);
+            }
+            zxdg_decoration_manager_v1::Request::Destroy => {}
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZxdgToplevelDecorationV1, ()> for CompositorState {
+    fn request(
+        state: &mut CompositorState,
+        _client: &Client,
+        resource: &ZxdgToplevelDecorationV1,
+        request: zxdg_toplevel_decoration_v1::Request,
+        _data: &(),
+        _dhandle: &DisplayHandle,
+        _data_init: &mut DataInit<'_, CompositorState>,
+    ) {
+        match request {
+            // Chrome asking for client-side decorations, or asking
+            // the compositor to decide: re-assert server-side (see
+            // above). The compositor's configure is authoritative.
+            zxdg_toplevel_decoration_v1::Request::SetMode { .. }
+            | zxdg_toplevel_decoration_v1::Request::UnsetMode => {
+                resource.configure(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+            }
+            zxdg_toplevel_decoration_v1::Request::Destroy => {
+                state.decoration = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut CompositorState,
+        _client: ClientId,
+        _resource: &ZxdgToplevelDecorationV1,
+        _data: &(),
+    ) {
+        state.decoration = None;
     }
 }
 
@@ -1245,6 +1352,7 @@ impl Dispatch<XdgSurface, ()> for CompositorState {
                         // leave fullscreen (Set/UnsetFullscreen).
                         fullscreen: true,
                     });
+                    state.shared.lock().unwrap().fullscreen = true;
                     state.maybe_configure();
                 }
             }
@@ -1279,12 +1387,14 @@ impl Dispatch<XdgToplevel, ()> for CompositorState {
                     t.fullscreen = true;
                     t.needs_configure = true;
                 }
+                state.shared.lock().unwrap().fullscreen = true;
             }
             xdg_toplevel::Request::UnsetFullscreen => {
                 if let Some(t) = &mut state.toplevel {
                     t.fullscreen = false;
                     t.needs_configure = true;
                 }
+                state.shared.lock().unwrap().fullscreen = false;
             }
             _ => {}
         }
@@ -1635,9 +1745,12 @@ mod tests {
     // reach a focused text field. Run:
     //   cargo test --release --features wayland probe_ -- \
     //     --ignored --nocapture --test-threads=1
-    const PROBE_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#ffffff}</style></head><body>
+    const PROBE_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#ffffff;overflow:hidden}</style></head><body>
 <input id="t" type="text" style="position:absolute;left:100px;top:200px;width:300px;height:30px;font-size:20px">
 <div id="btn" style="position:absolute;left:100px;top:300px;width:200px;height:60px;background:#00aa00;color:#fff">BUTTON</div>
+<div id="vline" style="position:absolute;left:500px;top:0;width:1px;height:2000px;background:#ff0000"></div>
+<div id="hline" style="position:absolute;left:0;top:100px;width:2000px;height:1px;background:#0000ff"></div>
+<div id="mag" style="position:absolute;left:700px;top:500px;width:3px;height:3px;background:#ff00ff"></div>
 <script>
 window.clicks=[];
 document.getElementById('btn').addEventListener('click',function(e){window.clicks.push(['btn',e.clientX,e.clientY]);});
@@ -1691,7 +1804,13 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
         tokio::time::sleep(Duration::from_millis(1000)).await;
     }
 
-    async fn probe_run(start_fullscreen: bool, width: u32, height: u32) {
+    async fn probe_run(
+        start_fullscreen: bool,
+        width: u32,
+        height: u32,
+        resize_to: Option<(u32, u32)>,
+        f11_toggle: bool,
+    ) {
         let tag = format!(
             "{}-{}x{}",
             if start_fullscreen { "fullscreen" } else { "app" },
@@ -1912,6 +2031,155 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
             failures.push(format!("click at (1000,600) reported {c4}"));
         }
 
+        // Pixel-pattern 1:1: known pixels in the page must appear
+        // at the same surface coords in the frame (no scaling, no
+        // offset). Poll briefly for the page to paint.
+        let pattern: [((usize, usize), (u8, u8, u8), &str); 8] = [
+            ((500, 360), (255, 0, 0), "vline red"),
+            ((499, 360), (255, 255, 255), "left of vline white"),
+            ((501, 360), (255, 255, 255), "right of vline white"),
+            ((300, 100), (0, 0, 255), "hline blue"),
+            ((300, 99), (255, 255, 255), "above hline white"),
+            ((300, 101), (255, 255, 255), "below hline white"),
+            ((701, 501), (255, 0, 255), "magenta block"),
+            ((600, 150), (255, 255, 255), "background white"),
+        ];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut painted = false;
+        while Instant::now() < deadline {
+            if let Some((w, h, rgba, _)) = server.latest_frame(0) {
+                if (w, h) == (width, height) {
+                    let i = (501 * w as usize + 701) * 4;
+                    if (rgba[i], rgba[i + 1], rgba[i + 2]) == (255, 0, 255) {
+                        painted = true;
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if !painted {
+            failures.push("pixel pattern never painted".to_string());
+        } else if let Some((w, h, rgba, _)) = server.latest_frame(0) {
+            let px = |x: usize, y: usize| -> (u8, u8, u8) {
+                let i = (y * w as usize + x) * 4;
+                (rgba[i], rgba[i + 1], rgba[i + 2])
+            };
+            for ((x, y), want, what) in pattern {
+                let got = px(x, y);
+                eprintln!("PROBE [{tag}] pixel ({x},{y}) {what}: got {got:?} want {want:?}");
+                if got != want {
+                    failures.push(format!(
+                        "pixel ({x},{y}) {what}: got {got:?}, want {want:?}"
+                    ));
+                }
+            }
+        }
+
+        // Resize: a mid-run set_size must move the viewport and the
+        // frame to the new size, with clicks still landing 1:1.
+        if let Some((nw, nh)) = resize_to {
+            server.set_size(nw, nh);
+            eprintln!("PROBE [{tag}] resize to {nw}x{nh}");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut frame_ok = false;
+            while Instant::now() < deadline {
+                if let Some((w, h, _, _)) = server.latest_frame(0) {
+                    if (w, h) == (nw, nh) {
+                        frame_ok = true;
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            if !frame_ok {
+                failures.push(format!("no {nw}x{nh} frame after resize"));
+            }
+            let geo2 = probe_eval(
+                &driver,
+                "return {ow: window.outerWidth, oh: window.outerHeight, iw: window.innerWidth, ih: window.innerHeight};",
+            )
+            .await;
+            eprintln!("PROBE [{tag}] geometry after resize: {geo2}");
+            if geo2.get("iw").and_then(|v| v.as_f64()) != Some(nw as f64)
+                || geo2.get("ih").and_then(|v| v.as_f64()) != Some(nh as f64)
+            {
+                failures.push(format!("inner size after resize is not {nw}x{nh}: {geo2}"));
+            }
+            probe_eval(&driver, "window.clicks=[]; return true;").await;
+            probe_click(&server, 200.0, 330.0).await;
+            let cr = probe_eval(&driver, "return window.clicks;").await;
+            eprintln!("PROBE [{tag}] click after resize at (200,330): {cr}");
+            if !cr.to_string().contains("[\"btn\",200,330]") {
+                failures.push(format!("click after resize missed button: {cr}"));
+            }
+            let (cx2, cy2) = (nw as f64 - 10.0, nh as f64 - 10.0);
+            probe_eval(&driver, "window.clicks=[]; return true;").await;
+            probe_click(&server, cx2, cy2).await;
+            let cr2 = probe_eval(&driver, "return window.clicks;").await;
+            eprintln!("PROBE [{tag}] click after resize at ({cx2:.0},{cy2:.0}): {cr2}");
+            if cr2.to_string() != format!("[[\"doc\",{cx2:.0},{cy2:.0}]]") {
+                failures.push(format!(
+                    "click after resize at ({cx2:.0},{cy2:.0}) reported {cr2}"
+                ));
+            }
+        }
+
+        // F11 toggle: leaving fullscreen must not bring back window
+        // chrome (outer == inner == configure size, frame ==
+        // configure size) and clicks must still land 1:1; F11 again
+        // must return to fullscreen with the same geometry.
+        if f11_toggle {
+            for (label, want_full) in [("exit", false), ("re-enter", true)] {
+                let was_full = server.toplevel_fullscreen();
+                probe_key(&server, 87).await; // F11
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let now_full = server.toplevel_fullscreen();
+                eprintln!(
+                    "PROBE [{tag}] F11 {label}: fullscreen {was_full} -> {now_full} (want {want_full})"
+                );
+                if now_full != want_full {
+                    failures.push(format!(
+                        "F11 {label}: fullscreen is {now_full}, want {want_full}"
+                    ));
+                }
+                let geof = probe_eval(
+                    &driver,
+                    "return {ow: window.outerWidth, oh: window.outerHeight, iw: window.innerWidth, ih: window.innerHeight};",
+                )
+                .await;
+                eprintln!("PROBE [{tag}] geometry after F11 {label}: {geof}");
+                if geof.get("ow").and_then(|v| v.as_f64())
+                    != geof.get("iw").and_then(|v| v.as_f64())
+                    || geof.get("oh").and_then(|v| v.as_f64())
+                        != geof.get("ih").and_then(|v| v.as_f64())
+                {
+                    failures.push(format!("window chrome after F11 {label}: {geof}"));
+                }
+                if geof.get("iw").and_then(|v| v.as_f64()) != Some(width as f64)
+                    || geof.get("ih").and_then(|v| v.as_f64()) != Some(height as f64)
+                {
+                    failures.push(format!(
+                        "inner size after F11 {label} is not {width}x{height}: {geof}"
+                    ));
+                }
+                if let Some((w, h, _, _)) = server.latest_frame(0) {
+                    if (w, h) != (width, height) {
+                        failures.push(format!(
+                            "frame after F11 {label} is {w}x{h}, want {width}x{height}"
+                        ));
+                    }
+                }
+                probe_eval(&driver, "window.clicks=[]; return true;").await;
+                probe_click(&server, 200.0, 330.0).await;
+                let cf = probe_eval(&driver, "return window.clicks;").await;
+                eprintln!("PROBE [{tag}] click after F11 {label} at (200,330): {cf}");
+                if !cf.to_string().contains("[\"btn\",200,330]") {
+                    failures.push(format!("click after F11 {label} missed button: {cf}"));
+                }
+            }
+        }
+
         let _ = driver.quit().await;
         let _ = child.kill();
         let _ = child.wait();
@@ -1932,13 +2200,13 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
     #[tokio::test]
     #[ignore]
     async fn probe_chrome_app_mode() {
-        probe_run(false, 1280, 720).await;
+        probe_run(false, 1280, 720, Some((960, 540)), false).await;
     }
 
     #[tokio::test]
     #[ignore]
     async fn probe_chrome_start_fullscreen() {
-        probe_run(true, 1280, 720).await;
+        probe_run(true, 1280, 720, None, false).await;
     }
 
     /// Non-1280x720 configure: the real-desktop tile is 1324x764
@@ -1948,7 +2216,19 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
     #[tokio::test]
     #[ignore]
     async fn probe_chrome_tile_size_1324x764() {
-        probe_run(false, 1324, 764).await;
+        probe_run(false, 1324, 764, Some((1000, 600)), false).await;
+    }
+
+    /// F11 toggles fullscreen off and on; with server-side
+    /// decorations negotiated the surface must stay exactly the
+    /// configure size (no window chrome after the exit) and clicks
+    /// must keep landing 1:1. Run:
+    ///   cargo test --release --features wayland probe_chrome_f11_toggle -- \
+    ///     --ignored --nocapture --test-threads=1
+    #[tokio::test]
+    #[ignore]
+    async fn probe_chrome_f11_toggle() {
+        probe_run(false, 1280, 720, None, true).await;
     }
 
     /// Back/Forward mouse buttons: two local pages, then wl_pointer
