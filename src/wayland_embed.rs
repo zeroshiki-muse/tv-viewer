@@ -446,12 +446,16 @@ impl CompositorState {
         }
         let serial = self.next_serial();
         let t = self.toplevel.as_mut().unwrap();
-        let states: Vec<u8> = if t.fullscreen {
-            // xdg_toplevel State::Fullscreen == 2, array of u32 LE.
-            2u32.to_le_bytes().to_vec()
-        } else {
-            Vec::new()
-        };
+        // The embedded server has a single toplevel and it is
+        // always the active window: configure it Activated (4)
+        // always, plus Fullscreen (2) when fullscreen. (Chrome
+        // needs the activated state to treat the toplevel as
+        // focused; without it, keyboard input can be ignored.)
+        let mut states: Vec<u8> = Vec::new();
+        if t.fullscreen {
+            states.extend_from_slice(&2u32.to_le_bytes());
+        }
+        states.extend_from_slice(&4u32.to_le_bytes());
         t.toplevel.configure(target.0 as i32, target.1 as i32, states);
         t.xdg_surface.configure(serial);
         t.pending_serial = Some(serial);
@@ -945,6 +949,13 @@ impl Dispatch<WlSeat, ()> for CompositorState {
                         state.keymap_fd = memfd_with(&km);
                     }
                     if let Some(fd) = &state.keymap_fd {
+                        // Rewind: the fd is shared across binds and
+                        // a previous client read leaves the offset
+                        // at EOF, which would send an empty keymap.
+                        use std::os::unix::io::AsRawFd;
+                        unsafe {
+                            libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_SET);
+                        }
                         use std::os::unix::io::AsFd;
                         keyboard.keymap(
                             wl_keyboard::KeymapFormat::XkbV1,
@@ -1185,7 +1196,12 @@ impl Dispatch<XdgSurface, ()> for CompositorState {
                         configured: (0, 0),
                         pending_serial: None,
                         needs_configure: true,
-                        fullscreen: false,
+                        // The embedded server is a single-surface
+                        // compositor: the toplevel starts fullscreen
+                        // (no window chrome in the tile) and stays
+                        // that way until the client itself asks to
+                        // leave fullscreen (Set/UnsetFullscreen).
+                        fullscreen: true,
                     });
                     state.maybe_configure();
                 }
@@ -1275,6 +1291,30 @@ impl Dispatch<XdgPopup, ()> for CompositorState {
 // ---- input ----
 
 impl CompositorState {
+    /// Give the toplevel keyboard focus, if the keyboard exists
+    /// and focus is not already held. The keymap was sent when the
+    /// keyboard was created, so it precedes this enter; a modifiers
+    /// event follows from the Modifiers input (or the next one).
+    ///
+    /// NOTE: this is only sent lazily, on the first pointer/key
+    /// input — never eagerly at configure/bind time. An enter sent
+    /// before Chrome's input handling is ready is silently
+    /// dropped, and the server then believes focus is held and
+    /// never re-sends it, so keys stop working entirely (the live
+    /// Chrome probe showed eager enter at AckConfigure made keys
+    /// produce nothing; lazy enter on first input works).
+    fn keyboard_enter(&mut self) {
+        if self.keyboard_focused {
+            return;
+        }
+        let Some(cid) = self.toplevel_client.clone() else { return };
+        let Some(kb) = self.keyboards.get(&cid).cloned() else { return };
+        let Some(surf) = self.toplevel_surface.clone() else { return };
+        let serial = self.next_serial();
+        kb.enter(serial, &surf, vec![]);
+        self.keyboard_focused = true;
+    }
+
     fn apply_input(&mut self, ev: InputEvent) {
         match ev {
             InputEvent::Modifiers { depressed } => {
@@ -1282,14 +1322,9 @@ impl CompositorState {
                     return;
                 }
                 self.last_mods = depressed;
+                self.keyboard_enter();
                 let Some(cid) = self.toplevel_client.clone() else { return };
                 let Some(kb) = self.keyboards.get(&cid).cloned() else { return };
-                let Some(surf) = self.toplevel_surface.clone() else { return };
-                if !self.keyboard_focused {
-                    let serial = self.next_serial();
-                    kb.enter(serial, &surf, vec![]);
-                    self.keyboard_focused = true;
-                }
                 let serial = self.next_serial();
                 kb.modifiers(serial, depressed, 0, 0, 0);
             }
@@ -1360,12 +1395,7 @@ impl CompositorState {
             InputEvent::Key { keycode, pressed } => {
                 let Some(cid) = self.toplevel_client.clone() else { return };
                 let Some(kb) = self.keyboards.get(&cid).cloned() else { return };
-                let Some(surf) = self.toplevel_surface.clone() else { return };
-                if !self.keyboard_focused {
-                    let serial = self.next_serial();
-                    kb.enter(serial, &surf, vec![]);
-                    self.keyboard_focused = true;
-                }
+                self.keyboard_enter();
                 let serial = self.next_serial();
                 kb.key(
                     serial,
@@ -1390,13 +1420,7 @@ impl CompositorState {
             let serial = self.next_serial();
             pointer.enter(serial, &surf, x, y);
             self.pointer_inside = true;
-            if let Some(kb) = self.keyboards.get(&cid).cloned() {
-                if !self.keyboard_focused {
-                    let serial = self.next_serial();
-                    kb.enter(serial, &surf, vec![]);
-                    self.keyboard_focused = true;
-                }
-            }
+            self.keyboard_enter();
         }
         pointer.motion(self.time_ms(), x, y);
         pointer.frame();
@@ -1404,11 +1428,17 @@ impl CompositorState {
 }
 
 
-/// egui key -> evdev keycode, as a Wayland (XKB) keycode
-/// (evdev + 8). Shifted punctuation maps to its base key: the
-/// shifted character comes from the modifier state, which the app
-/// sends with `set_modifiers`. Returns None for keys with no
-/// keyboard equivalent (clipboard commands, browser keys, ...).
+/// egui key -> evdev keycode, as a wl_keyboard keycode.
+///
+/// wl_keyboard delivers RAW evdev keycodes: the client adds 8
+/// before every xkb call (Wayland Book, "Keyboard input"). Sending
+/// evdev + 8 here used to double-shift every key in Chrome
+/// (e.g. A arrived as L), because Chrome adds 8 itself before its
+/// xkb lookup. So this returns the evdev code unchanged.
+/// Shifted punctuation maps to its base key: the shifted character
+/// comes from the modifier state, which the app sends with
+/// `set_modifiers`. Returns None for keys with no keyboard
+/// equivalent (clipboard commands, browser keys, ...).
 pub fn keycode_for_egui_key(key: eframe::egui::Key) -> Option<u32> {
     use eframe::egui::Key;
     let evdev: u32 = match key {
@@ -1488,7 +1518,7 @@ pub fn keycode_for_egui_key(key: eframe::egui::Key) -> Option<u32> {
         Key::Delete => 111,
         _ => return None,
     };
-    Some(evdev + 8)
+    Some(evdev)
 }
 
 impl Dispatch<WlCallback, ()> for CompositorState {
@@ -1523,16 +1553,314 @@ mod tests {
         assert!(path.exists(), "socket missing: {}", path.display());
     }
 
-    /// egui keys map to the XKB keycodes Chrome expects (evdev + 8).
+    /// egui keys map to the raw evdev keycodes Chrome expects
+    /// (wl_keyboard delivers raw evdev; the client adds 8).
     #[test]
     fn keycode_mapping() {
         use eframe::egui::Key;
-        assert_eq!(keycode_for_egui_key(Key::A), Some(30 + 8));
-        assert_eq!(keycode_for_egui_key(Key::Space), Some(57 + 8));
-        assert_eq!(keycode_for_egui_key(Key::Enter), Some(28 + 8));
-        assert_eq!(keycode_for_egui_key(Key::Escape), Some(1 + 8));
-        assert_eq!(keycode_for_egui_key(Key::ArrowUp), Some(103 + 8));
-        assert_eq!(keycode_for_egui_key(Key::F1), Some(59 + 8));
+        assert_eq!(keycode_for_egui_key(Key::A), Some(30));
+        assert_eq!(keycode_for_egui_key(Key::Space), Some(57));
+        assert_eq!(keycode_for_egui_key(Key::Enter), Some(28));
+        assert_eq!(keycode_for_egui_key(Key::Escape), Some(1));
+        assert_eq!(keycode_for_egui_key(Key::ArrowUp), Some(103));
+        assert_eq!(keycode_for_egui_key(Key::F1), Some(59));
         assert_eq!(keycode_for_egui_key(Key::Copy), None);
+    }
+
+    // ---- live-Chrome probe (ignored: needs google-chrome +
+    // chromedriver on ubuntu-sub; observational, prints PROBE lines).
+    //
+    // Drives a real Chrome as a client of the embedded server and
+    // measures what the compositor cannot see from the inside:
+    // Chrome's own window-chrome height (outerHeight -
+    // innerHeight), whether a pointer click at a surface point
+    // lands on the element under it, and whether wl_keyboard keys
+    // reach a focused text field. Run:
+    //   cargo test --release --features wayland probe_ -- \
+    //     --ignored --nocapture --test-threads=1
+    const PROBE_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#ffffff}</style></head><body>
+<input id="t" type="text" style="position:absolute;left:100px;top:200px;width:300px;height:30px;font-size:20px">
+<div id="btn" style="position:absolute;left:100px;top:300px;width:200px;height:60px;background:#00aa00;color:#fff">BUTTON</div>
+<script>
+window.clicks=[];
+document.getElementById('btn').addEventListener('click',function(e){window.clicks.push(['btn',e.clientX,e.clientY]);});
+document.addEventListener('click',function(e){window.clicks.push(['doc',e.clientX,e.clientY]);});
+</script></body></html>"#;
+
+    fn probe_free_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+        l.local_addr().unwrap().port()
+    }
+
+    async fn probe_eval(
+        d: &thirtyfour::WebDriver,
+        script: &str,
+    ) -> serde_json::Value {
+        let v = tokio::time::timeout(
+            Duration::from_secs(30),
+            d.execute(script, vec![]),
+        )
+        .await
+        .expect("eval timeout")
+        .expect("eval failed");
+        v.json().clone()
+    }
+
+    async fn probe_click(server: &EmbeddedServer, x: f64, y: f64) {
+        server.pointer_motion(x, y);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        server.pointer_button(0x110, true);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        server.pointer_button(0x110, false);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    async fn probe_key(server: &EmbeddedServer, code: u32) {
+        server.key(code, true);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        server.key(code, false);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    async fn probe_run(start_fullscreen: bool) {
+        let tag = if start_fullscreen { "fullscreen" } else { "app" };
+        let server = EmbeddedServer::start().expect("start embedded server");
+        server.set_size(1280, 720);
+        let dir = std::env::temp_dir()
+            .join(format!("tvjp-wl-probe-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("probe dir");
+        let page = dir.join("probe.html");
+        std::fs::write(&page, PROBE_HTML).expect("write probe page");
+        let url = format!("file://{}", page.display());
+
+        let chromedriver = crate::chrome::chromedriver_binary()
+            .expect("chromedriver not found");
+        let chrome_bin =
+            crate::chrome::chrome_binary().expect("chrome not found");
+        let port = probe_free_port();
+        let cd_log = dir.join("chromedriver.log");
+        let cd_err = std::fs::File::create(&cd_log).expect("cd log");
+        let mut child = std::process::Command::new(&chromedriver)
+            .arg(format!("--port={port}"))
+            .env("WAYLAND_DISPLAY", server.socket_name())
+            .env("XDG_RUNTIME_DIR", EmbeddedServer::runtime_dir())
+            .env("WAYLAND_DEBUG", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(cd_err))
+            .spawn()
+            .expect("spawn chromedriver");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
+                break;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("chromedriver did not listen in 15 s");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let profile = dir.join("profile");
+        let mut caps = thirtyfour::DesiredCapabilities::chrome();
+        {
+            use thirtyfour::common::capabilities::chromium::ChromiumLikeCapabilities;
+            caps.set_binary(&chrome_bin).expect("set_binary");
+            caps.add_arg(&format!("--user-data-dir={}", profile.display()))
+                .expect("arg");
+            caps.add_arg(&format!("--app={url}")).expect("arg");
+            caps.add_arg("--ozone-platform=wayland").expect("arg");
+            if start_fullscreen {
+                caps.add_arg("--start-fullscreen").expect("arg");
+            }
+            caps.add_arg("--window-size=1280,720").expect("arg");
+            caps.add_arg("--no-first-run").expect("arg");
+            caps.add_arg("--password-store=basic").expect("arg");
+            caps.add_arg("--disable-blink-features=AutomationControlled")
+                .expect("arg");
+            caps.add_exclude_switch("enable-automation").expect("arg");
+        }
+        let driver = tokio::time::timeout(
+            Duration::from_secs(60),
+            thirtyfour::WebDriver::new(
+                &format!("http://127.0.0.1:{port}"),
+                caps,
+            ),
+        )
+        .await
+        .expect("webdriver new timeout")
+        .expect("webdriver new failed");
+        // Failures are collected, not asserted mid-run, so a failure
+        // still reaches the cleanup below (quit driver, kill
+        // chromedriver) instead of leaving orphans behind.
+        let mut failures: Vec<String> = Vec::new();
+        // Wait for the toplevel to map and a first frame to arrive.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.toplevel_mapped() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        eprintln!("PROBE [{tag}] toplevel_mapped={}", server.toplevel_mapped());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        // 2a/2c: Chrome's own window chrome height.
+        let geo = probe_eval(
+            &driver,
+            "return {ow: window.outerWidth, oh: window.outerHeight, iw: window.innerWidth, ih: window.innerHeight, sx: window.screenX, sy: window.screenY};",
+        )
+        .await;
+        eprintln!("PROBE [{tag}] geometry={geo}");
+        let dy = geo
+            .get("oh")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            - geo
+                .get("ih")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+        // 2c: fullscreen must leave no window chrome: outer == inner.
+        if dy != 0.0 {
+            failures.push(format!("window chrome height dy={dy}"));
+        }
+        if geo.get("ow").and_then(|v| v.as_f64())
+            != geo.get("iw").and_then(|v| v.as_f64())
+        {
+            failures.push(format!("window chrome width: {geo}"));
+        }
+
+        // Frame top rows: titlebar (Chrome gray) vs page white.
+        if let Some((w, h, rgba, _)) = server.latest_frame(0) {
+            if (w, h) != (1280, 720) {
+                failures.push(format!("frame is {w}x{h}, want 1280x720"));
+            }
+            let row_mean = |y0: usize, y1: usize| -> (f64, f64, f64) {
+                let mut acc = (0u64, 0u64, 0u64);
+                let mut n = 0u64;
+                for y in y0..y1.min(h as usize) {
+                    for x in 0..w as usize {
+                        let i = (y * w as usize + x) * 4;
+                        acc.0 += rgba[i] as u64;
+                        acc.1 += rgba[i + 1] as u64;
+                        acc.2 += rgba[i + 2] as u64;
+                        n += 1;
+                    }
+                }
+                (
+                    acc.0 as f64 / n as f64,
+                    acc.1 as f64 / n as f64,
+                    acc.2 as f64 / n as f64,
+                )
+            };
+            eprintln!(
+                "PROBE [{tag}] frame={w}x{h} top_rows_rgb={:?} mid_rows_rgb={:?}",
+                row_mean(2, 8),
+                row_mean(400, 410)
+            );
+        } else {
+            eprintln!("PROBE [{tag}] frame=NONE");
+        }
+
+        // 2b: keyboard — JS-focus the input, then send keys through
+        // the embedded server only. wl_keyboard keycodes are RAW
+        // evdev codes (the client adds 8 before xkb): A=30, B=48.
+        probe_eval(&driver, "document.getElementById('t').focus(); return true;")
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        probe_key(&server, 30).await; // A
+        probe_key(&server, 48).await; // B
+        let val = probe_eval(&driver, "return document.getElementById('t').value;").await;
+        eprintln!("PROBE [{tag}] keyboard input value={val} (want \"ab\")");
+        if val.as_str() != Some("ab") {
+            failures.push(format!("keyboard A+B typed {val:?}, want \"ab\""));
+        }
+        probe_key(&server, 24).await; // O
+        let val2 = probe_eval(&driver, "return document.getElementById('t').value;").await;
+        eprintln!("PROBE [{tag}] keyboard after 24: {val2} (want \"abo\")");
+        if val2.as_str() != Some("abo") {
+            failures.push(format!("keyboard +O typed {val2:?}, want \"abo\""));
+        }
+        // Shift modifier: A with Shift must yield 'A'.
+        server.set_modifiers(1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        probe_key(&server, 30).await;
+        server.set_modifiers(0);
+        let val3 = probe_eval(&driver, "return document.getElementById('t').value;").await;
+        eprintln!("PROBE [{tag}] keyboard after shift+30: {val3} (want \"aboA\")");
+        if val3.as_str() != Some("aboA") {
+            failures.push(format!("keyboard shift+A typed {val3:?}, want \"aboA\""));
+        }
+
+        // 2a: pointer — button viewport center is (200, 330).
+        // Click 1: at the viewport point as a surface point.
+        probe_eval(&driver, "window.clicks=[]; return true;").await;
+        probe_click(&server, 200.0, 330.0).await;
+        let c1 = probe_eval(&driver, "return window.clicks;").await;
+        eprintln!("PROBE [{tag}] click at surface (200,330): {c1}");
+        if !c1.to_string().contains("\"btn\"") {
+            failures.push(format!("click at (200,330) missed button: {c1}"));
+        }
+        // Click 2: shifted down by the measured window-chrome height.
+        probe_eval(&driver, "window.clicks=[]; return true;").await;
+        probe_click(&server, 200.0, 330.0 + dy).await;
+        let c2 = probe_eval(&driver, "return window.clicks;").await;
+        eprintln!("PROBE [{tag}] click at surface (200,{:.0}): {c2}", 330.0 + dy);
+
+        let _ = driver.quit().await;
+        let _ = child.kill();
+        let _ = child.wait();
+        // Did Chrome see our keymap event? (WAYLAND_DEBUG=1 logs
+        // the client's view of the protocol.)
+        if let Ok(log) = std::fs::read_to_string(&cd_log) {
+            let n_keymap = log.matches("wl_keyboard").count();
+            let has_keymap = log.contains("keymap");
+            eprintln!("PROBE [{tag}] chromedriver log: wl_keyboard mentions={n_keymap} has_keymap_event={has_keymap}");
+            for line in log.lines().filter(|l| l.contains("keymap")) {
+                eprintln!("PROBE [{tag}] cdlog: {line}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(failures.is_empty(), "probe failures: {failures:?}");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn probe_chrome_app_mode() {
+        probe_run(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn probe_chrome_start_fullscreen() {
+        probe_run(true).await;
+    }
+
+    /// What keymap does the server actually send, and what keysym
+    /// does xkbcommon give for the keycodes we send? (Prints the
+    /// keymap excerpt + keysyms for 38/46/48/56.)
+    #[test]
+    fn keymap_inspection() {
+        use xkbcommon::xkb;
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &ctx,
+            "",
+            "",
+            "us",
+            "",
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("compile us keymap");
+        let s = keymap.get_as_string(xkb::KEYMAP_FORMAT_USE_ORIGINAL);
+        eprintln!("KEYMAP len={} head={:?}", s.len(), &s[..s.len().min(400)]);
+        let state = xkb::State::new(&keymap);
+        for kc in [38u32, 46, 48, 56] {
+            let sym = state.key_get_one_sym(xkb::Keycode::new(kc));
+            let raw: u32 = sym.into();
+            eprintln!(
+                "KEYMAP keycode {kc} -> keysym {raw:#x} char={:?}",
+                char::from_u32(raw)
+            );
+        }
     }
 }
