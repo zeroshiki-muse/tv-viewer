@@ -17,7 +17,7 @@ members = [".", "player"]
 
 [package]
 name = "tvjp"
-version = "0.2.0"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"
 

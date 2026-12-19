@@ -855,7 +855,7 @@ impl ChromeBackend {
     fn start_inner(profile_dir: PathBuf, headless: bool) -> Result<Self> {
         if !available() {
             anyhow::bail!(
-                "Chrome (Selenium) が利用できません: ブラウザ (google-chrome または chromium-browser) と、それに合う chromedriver が必要です。deb パッケージでインストールした場合は deb を入れ直してください (対応する chromedriver は /usr/lib/tvjp/chromedriver に同梱されます)。ネットワークに接続できる場合は、合う chromedriver が自動でダウンロードされます。"
+                "Chrome (Selenium) が利用できません: ブラウザ (google-chrome または chromium-browser) と、それに合う chromedriver が必要です。インストール済みの Chrome に合う chromedriver は自動でダウンロードされます（ネットワーク接続が必要です）。手動で置く場合は ~/.local/bin/chromedriver に合うバージョンを置いてください。"
             );
         }
         // Wayland: start the embedded server first (chromedriver
@@ -2774,7 +2774,7 @@ async fn run_driver(
         None => {
             set_error(
                 &state,
-                "chromedriver が見つからず、自動ダウンロードもできませんでした。deb パッケージでインストールした場合は deb を入れ直してください (対応する chromedriver は /usr/lib/tvjp/chromedriver に同梱されます)。ネットワークに接続できる場合は、合う chromedriver が自動でダウンロードされます。".to_string(),
+                "chromedriver が見つからず、自動ダウンロードもできませんでした。ネットワーク接続を確認するか、~/.local/bin/chromedriver に合うバージョンを手動で置いてください。".to_string(),
             );
             return;
         }

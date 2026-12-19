@@ -1,5 +1,14 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## 0.5.0 として GitHub リリース (2026-12-19)
+
+- tvjp 0.5.0 の初回 GitHub リリース。deb（`tvjp_0.5.0-1_amd64.deb`、`tvjp-debug_0.5.0-1_all.deb`）を GitHub リリースに添付した。PPA は未定。
+- バージョンを 0.2.0 から 0.5.0 に上げた（deb リビジョンは新しい上流バージョンのため -1 に戻した）。
+- chromedriver の同梱をやめた（2026-12-19 の方針変更。ブラウザのバージョンは環境で変わるため、同梱したドライバがユーザーの Chrome と合わないことがある）。deb / `make install` ともに同梱しない。インストール済みの Chrome に合う chromedriver は初回利用時に Chrome for Testing から自動ダウンロードする（`~/.cache/selenium/chromedriver/linux64/<バージョン>/chromedriver`）。検索順の同梱パス（`<exe-dir>/../lib/tvjp/chromedriver`、`/usr/lib/tvjp/chromedriver`）は残す。旧 deb を入れた環境に残っているドライバが合えばそのまま使え、合わなければバージョン照合で使われずダウンロードに進むため。エラーメッセージも同梱を前提としない文言に変えた。
+- このリリースに含まれる主な変更：Embedded Wayland Server（Chrome を tvjp 内蔵の Wayland サーバで動かす。wayland feature はオプトイン）、chromedriver の同梱廃止（バージョン照合・ダウンロードフォールバックが取得手段）、Wayland でのクリック座標ズレの修正（サーバ側全画面化、描画矩形を通した入力変換）、マウスの戻る・進むボタン対応（BTN_BACK 0x116 / BTN_FORWARD 0x115）、別ユーザーでの実行の再調査とエラーメッセージの日本語化・対処法ヒント追加。
+- 既知の制限：F11 で Chrome の全画面を解除するとクリックが (16, 34) ずれる。Chromium では DRM（TVer/ABEMA/NHK ONE）が再生できない。
+- インストール：`sudo dpkg -i ~/tvjp/deb/tvjp_0.5.0-1_amd64.deb ~/tvjp/deb/tvjp-debug_0.5.0-1_all.deb`（実インストールと実ユーザーでの確認は実機での作業が必要）。
+
 ## Embedded Wayland Server のクリック座標ズレの修正 (2026-12-19)
 
 - 実機フィードバック (2026-12-19 ~14:18 JST): 前回の修正 (サーバ側全画面化) 後も、実機デスクトップ (Wayland GNOME、1920x1080@60、scale 1.0) で Embedded Wayland Server 経由の Chrome のクリック着地が目立ってずれる。キーボードは前回の修正で問題なし。

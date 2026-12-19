@@ -106,7 +106,7 @@ make install   # ~/.local/bin に入る (sudo 不要)
 
 インストール後はアプリメニューから「TVJP - Television Viewer for Japanese Programs」(テレビビューア) を選んで起動できる。`~/.local/bin` が PATH に入っていない場合は、再ログインするか `~/.profile` を確認すること。
 
-Web チャンネル用の chromedriver は `make install` では入らない。別途用意すること (`~/.local/bin/chromedriver` など。詳細は「Webチャンネル」の節を参照)。
+Web チャンネル用の chromedriver は `make install` でも deb でも入らない（2026-12-19 の方針変更：ブラウザのバージョンは環境で変わるため同梱しない）。インストール済みの Chrome に合うものを初回利用時に自動ダウンロードする（詳細は「Webチャンネル」の節を参照）。手動で用意する場合は `~/.local/bin/chromedriver` などに置くこと。
 
 システム全体に入れる場合 (sudo が必要):
 
@@ -127,20 +127,19 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 ## deb パッケージ
 
 `scripts/build-deb.sh` でバイナリ deb を組み立てる
-(`tvjp_0.2.0-4_amd64.deb` と `tvjp-debug_0.2.0-4_all.deb` を `deb/` に作る。
+(`tvjp_0.5.0-1_amd64.deb` と `tvjp-debug_0.5.0-1_all.deb` を `deb/` に作る。
 deb ファイルは git 管理外)。PPA 向けのソースパッケージではなく、
 シンプルなバイナリ deb である。Rust の依存関係 (thirtyfour、eframe、
 tokio など) はビルド時に cargo が解決してバイナリに組み込むため、
 deb 化では個別のパッケージ化は不要。PPA をやることになったらそのときに
 ソースパッケージ化する (control ファイルの内容やファイル配置は流用できる)。
 
-- バージョン: Cargo.toml のバージョン (0.2.0) に Debian リビジョン -4
-  を付けたもの (0.2.0-4)。スクリプトが Cargo.toml から読む。
-  -1 から -2 への上げは chromedriver の同梱 (2026-12-19 の問題1の修正)。
-  -2 から -3 への上げは chromedriver のバージョン照合とダウンロード
-  フォールバック。-3 から -4 への上げは chromedriver がない場合の
-  エラーメッセージ改善 (2026-12-19 の問題3の再調査)。
-  アプリ本体のバージョンは 0.2.0 のまま。
+- バージョン: Cargo.toml のバージョン (0.5.0) に Debian リビジョン -1
+  を付けたもの (0.5.0-1)。スクリプトが Cargo.toml から読む。
+  0.2.0 系列では -1 から -4 まで上がった (-2 は chromedriver の同梱、
+  -3 は chromedriver のバージョン照合とダウンロードフォールバック、
+  -4 は chromedriver がない場合のエラーメッセージ改善)。
+  新しい上流バージョン 0.5.0 ではリビジョンを -1 に戻した。
 - ビルド: ビルドマシン上で `cargo build --workspace --release`。
   非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
   `export PATH="$HOME/.cargo/bin:$PATH"` する。バイナリは
@@ -159,13 +158,9 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
 - `tvjp` の内容:
   - `/usr/bin/tvjp` (バイナリ)、`/usr/bin/tv-viewer` (tvjp へのシンボリックリンク)
   - `/usr/lib/tvjp/libtv_player.so`
-  - `/usr/lib/tvjp/chromedriver` (Chrome for Testing のドライバ。別ユーザーでも
-    selenium-chrome バックエンドが使えるように同梱する。2026-12-19 の問題1の修正。
-    ビルド時に Chrome と同じメジャーバージョンであることをスクリプトが確認する)
   - `/usr/share/applications/tvjp.desktop`、`/usr/share/icons/hicolor/scalable/apps/tvjp.svg`
   - `/usr/share/tvjp/channels.toml` (既定の channels.toml。conffile にはしない)
   - `/usr/share/doc/tvjp/` に README.md、CHANGELOG.md、CC0-1.0.txt、copyright
-    (chromedriver の BSD-3-Clause を含む)
   - control: Depends は `google-chrome-stable | chromium-browser`。
     libav* (libavformat62、libavcodec62、libavdevice62、libswscale9、
     libswresample6、libavutil60) と gr-isdbt-jp は Suggests
@@ -827,15 +822,21 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   (2026-12-18 に確認済み)。deb の Depends は
   `google-chrome-stable | chromium-browser` (どちらか一方) のため、
   Google Chrome を使う場合に chromium-browser を追加で入れる必要はない。
-  deb パッケージと `make install` は chromedriver を同梱する
-  (`/usr/lib/tvjp/chromedriver` / `<prefix>/lib/tvjp/chromedriver`)。
-  これがないと、ドライバを `~/.local/bin` に入れたユーザー以外は
-  selenium-chrome バックエンドが使えず、Web チャンネルもチャンネル更新も
-  動かない (2026-12-19 の問題1)。同梱のドライバは deb ビルド時の
-  Chrome と同じメジャーバージョンであること (build-deb.sh が確認する)。
+  deb パッケージと `make install` は chromedriver を同梱しない
+  (2026-12-19 の方針変更。ブラウザのバージョンは環境で変わるため、
+  同梱したドライバがユーザーの Chrome と合わないことがある)。
+  インストール済みの Chrome に合うドライバは、初回利用時に Chrome for
+  Testing から自動ダウンロードする（`~/.cache/selenium/...`。ネットワーク
+  接続が必要）。ユーザーごとに自分のキャッシュへダウンロードされるため、
+  別ユーザーでも Web チャンネルとチャンネル更新が使える。
+  検索順の同梱パス (`<実行ファイルのディレクトリ>/../lib/tvjp/chromedriver`
+  と `/usr/lib/tvjp/chromedriver`) は残す。旧 deb (0.2.0-2/0.2.0-3) を
+  入れた環境に残っているドライバが合えばそのまま使え、合わなければ
+  バージョン照合で使われずダウンロードフォールバックに進むため、
+  残しておいても害がない。
   Chrome が apt で新しいメジャーに上がった場合も、ダウンロード
   フォールバックが合うドライバを自動で取ってくるため、deb の作り直しや
-  手動での配置は不要になった (ユーザー側の `~/.local/bin/chromedriver`
+  手動での配置は不要である (ユーザー側の `~/.local/bin/chromedriver`
   が合えばそれが最優先で使われる)。
   なお thirtyfour 0.38 には WebDriver マネージャ (`WebDriver::managed` /
   `WebDriverManager`、`manager` feature、既定で有効) があり、対応する
@@ -1095,7 +1096,7 @@ Xvfb 下で「クリックが約 22px 下にずれる」とされていた件の
 ```json
 {
   "tool": "tvjp",
-  "build": {"version": "0.2.0", "git_commit": "ceaeb1a",
+  "build": {"version": "0.5.0", "git_commit": "ceaeb1a",
             "features": {"cef": false, "servo": false}},
   "paths": {
     "chrome": "/opt/google/chrome/chrome",

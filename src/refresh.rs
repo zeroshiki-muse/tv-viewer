@@ -187,7 +187,7 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
     // of leaving a bare list of failures.
     if driver_failed && notes.iter().all(|n| n.ends_with("失敗")) {
         summary.push_str(
-            "（chromedriver が起動しませんでした。deb パッケージでインストールした場合は deb を入れ直してください）",
+            "（chromedriver が起動しませんでした。ネットワーク接続を確認してください。ダウンロード済みのドライバが壊れている場合は ~/.cache/selenium/chromedriver/ を消すと再ダウンロードされます。手動で置く場合は ~/.local/bin/chromedriver に合うバージョンを置いてください）",
         );
     }
     Ok((summary, config))

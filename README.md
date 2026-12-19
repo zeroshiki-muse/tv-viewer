@@ -35,11 +35,9 @@ make install   # ~/.local/bin に入ります (sudo 不要)
 - 設定: `~/.local/bin/channels.toml` (初回のみ。2回目以降は上書きしないため、
   画面で保存した設定が消えません)
 
-Web チャンネル用の chromedriver も `make install` で入ります
-(`~/.local/lib/tvjp/chromedriver`。コピー元は `~/.local/bin/chromedriver` で、
-見つからない場合は警告だけ出します)。Chrome が新しいメジャーバージョンに
-上がって同梱のドライバが合わなくなった場合は、合う chromedriver を
-Chrome for Testing から自動でダウンロードします
+Web チャンネル用の chromedriver は `make install` では入りません。
+インストール済みの Chrome に合うものを、初回利用時に Chrome for Testing
+から自動でダウンロードします
 (`~/.cache/selenium/chromedriver/linux64/<バージョン>/chromedriver`)。
 手動で `~/.local/bin/chromedriver` に置いたものが合えば、そちらが優先されます。
 
@@ -56,12 +54,11 @@ sudo make install PREFIX=/usr/local
 deb パッケージで入れる場合:
 
 ```sh
-sudo dpkg -i tvjp_0.2.0-4_amd64.deb
+sudo dpkg -i tvjp_0.5.0-1_amd64.deb
 ```
 
 deb は次を入れます: バイナリ (`/usr/bin/tvjp`、旧名 `tv-viewer` は
 シンボリックリンク)、ワンセグ再生部 (`/usr/lib/tvjp/libtv_player.so`)、
-chromedriver (`/usr/lib/tvjp/chromedriver`)、
 ランチャー、アイコン、設定の既定 (`/usr/share/tvjp/channels.toml`)。
 初回起動時に設定の既定が `~/tvjp/channels.toml` にコピーされ、以後は
 そちらを使います (アップグレードで上書きされません)。
@@ -74,9 +71,9 @@ sudo apt install libavformat62 libavcodec62 libavdevice62 libswscale9 libswresam
 ```
 
 gr-isdbt-jp は apt リポジトリにないため、GitHub のリリースページから
-deb を入れてください。chromedriver は deb に同梱されています
-(`/usr/lib/tvjp/chromedriver`)。詳しい設計は
-[SPEC.md](SPEC.md) を参照してください。
+deb を入れてください。chromedriver は deb に同梱されていません。
+インストール済みの Chrome に合うものを自動でダウンロードします。
+詳しい設計は [SPEC.md](SPEC.md) を参照してください。
 
 アンインストール:
 
@@ -174,16 +171,15 @@ ABEMA の編成は頻繁に変わるため、チャンネルが増減したと�
   インストールするか、`ISDBT_RX1SEG` で rx1seg の場所を指定してください
 - **Web チャンネルが開かない**: chromedriver が見つかっていない
   可能性があります。`tvjp --diagnostics` で `chromedriver` と
-  `selenium_chrome` を確認してください。deb / `make install` では
-  chromedriver が同梱されます (`/usr/lib/tvjp/chromedriver` /
-  `~/.local/lib/tvjp/chromedriver`)。同梱されていない古い
-  インストールでは、`~/.local/bin/chromedriver` に置いてください。
-  別ユーザーで使う場合は deb を入れ直してください (同梱の chromedriver
-  は全ユーザーから使えます。古い deb (0.2.0-1) には同梱されていません)。
-  Google Chrome のバージョンと chromedriver のメジャーバージョンが
-  合っていることも確認してください。`/tmp` がいっぱいの場合も
-  Chrome のセッション作成が失敗します (`failed to write prefs file`
-  と出る場合は `/tmp` を空けてください)
+  `selenium_chrome` を確認してください。chromedriver は同梱されて
+  いません。インストール済みの Chrome に合うものが初回利用時に自動で
+  ダウンロードされます（ネットワーク接続が必要です）。ユーザーごとに
+  自分のキャッシュへダウンロードされるため、別ユーザーでも使えます。
+  ダウンロードできない場合は `~/.local/bin/chromedriver` に合う
+  バージョンを手動で置いてください。Google Chrome のバージョンと
+  chromedriver のメジャーバージョンが合っていることも確認してください。
+  `/tmp` がいっぱいの場合も Chrome のセッション作成が失敗します
+  (`failed to write prefs file` と出る場合は `/tmp` を空けてください)
 - **Chrome のウィンドウが tvjp の下に隠れる**: 親ウィンドウをクリック
   すると Chrome が下に隠れることがあります。Chrome のウィンドウを
   クリックするか、チャンネルを切り替え直すと再表示されます

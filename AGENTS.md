@@ -49,7 +49,8 @@
   にフォールバックする (Widevine がないため DRM は再生できない)。
   chromedriver はブラウザとメジャーバージョンを照合し、合う候補がなけれ
   ば Chrome for Testing から `~/.cache/selenium/chromedriver/linux64/<バージョン>/`
-  に自動ダウンロードする (詳細は SPEC.md)。
+  に自動ダウンロードする (詳細は SPEC.md)。chromedriver は deb /
+  `make install` ともに同梱しない (2026-12-19 の方針変更)。
 - CEF / Servo は Cargo feature (`cef` / `servo`) で opt-in。既定ビルド
   (`default = []`) には含まれない。`backend = "cef"` / `"servo"` を
   CEF/Servo なしビルドで選ぶとステータス行に無効化メッセージが出る。
@@ -77,7 +78,7 @@
   `channels.toml` は保持される。`make install FEATURES=cef` で CEF ランタイム
   も入る)
 - deb: `./scripts/build-deb.sh` で `deb/` に作る (git 管理外。
-  リビジョンはスクリプト内の `DEB_VERSION`。現在は 0.2.0-4)。
+  リビジョンはスクリプト内の `DEB_VERSION`。現在は 0.5.0-1)。
   `sudo dpkg -i` での実インストールテストはできないため、dpkg-deb
   での検証と展開後のスモークテストで代用する。deb をリビルドするたびに、
   報告に deb ファイルのフルパスとインストールコマンドを書くこと。
