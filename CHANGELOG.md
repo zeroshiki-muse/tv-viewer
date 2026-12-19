@@ -1,5 +1,13 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## Embedded Wayland Server の修正: マウスのズレ・キーボード・全画面化 (2026-12-19)
+
+- 実機フィードバック (2026-12-19 ~08:20 JST、項目2) の 3 件を修正 (`src/wayland_embed.rs`)。
+- マウスのズレ: 原因はタイル→サーフェス変換ではなく Chrome 自身のウィンドウ装飾。--app モードの Chrome は configure した 1280x720 の周囲に装飾 (左右 16px、上部 34px、下部 8px) を付けて 1312x762 のサーフェスにし、ビューポート原点が (16, 34) ずれるためクリックが外れた (実測: クリック (200, 330) がページ (184, 296) に着地)。タイル→サーフェス変換自体は正しかった。
+- キーボードが効かない: 原因はフォーカス不足ではなくキーコードの二重 +8。wl_keyboard は生の evdev コードを送り、+8 するのはクライアント側 (Wayland Book)。従来は evdev+8 を送っていたため Chrome がさらに +8 して A→L のようにずれていた (実測: 38→'l'、48→'b'、46→'c'、56→無、24→'o'、Shift+38→'L')。`keycode_for_egui_key` を生 evdev を返すように修正。
+- Chrome レベルの全画面化: 埋め込みサーバが toplevel を最初から全画面状態で configure する (クライアントの set/unset_fullscreen はその後も尊重するため F11 での出入りが可能)。Chrome 起動引数の変更は不要。全画面化で Chrome の装飾が消え、サーフェスが configure サイズと一致するためマウスのズレも同時に解消される。あわせて configure に Activated 状態を含め、キーマップの memfd を再バインド時に先頭へ巻き戻すようにした。`wl_keyboard.enter` は最初の入力時に遅延送信する (configure 時に即送ると Chrome に無視され、以後キーが一切届かなくなることをプローブで確認)。既知の制限: Chrome 側で全画面を解除すると装飾が復活し、タイル→サーフェス変換は surface==viewport を前提としているためクリックが (16, 34) ずれる。
+- 検証: ignored のライブ Chrome プローブテストを追加 (`probe_chrome_app_mode` / `probe_chrome_start_fullscreen`、`keymap_inspection`)。実 Chrome を埋め込みサーバのクライアントとして起動し、outer==inner==1280x720・フレーム 1280x720、テキストフィールドへの A/B/O と Shift+A の入力、ボタン中心へのクリック着地を確認 (両プローブとも PASS)。ネストした weston 上の GUI でも TVer 日テレ系のクリック切替とタイルへの全画面表示を確認 (2026-12-19)。
+
 ## chromedriver のバージョン照合とダウンロードフォールバック (2026-12-19)
 
 - snap chromedriver の調査 (Kimura のフィードバック項目1の前半): `/snap/bin/chromium.chromedriver` は ChromeDriver 159.0.8154.58 (Chromium snap 159.0.8154.58、latest/stable) で、Google Chrome 159.0.8154.107 とメジャーバージョンは一致する。ただし Google Chrome 用には使えない。snap のサンドボックス内からは実 Chrome が見えず、セッション作成が `session not created from unknown error: no chrome binary at /opt/google/chrome/chrome` で失敗する (2026-12-19 に chromedriver を直接起動して実測)。Chromium snap 自体との組み合わせは、素の curl 経由の headless テストでは `Chrome instance exited` で起動しなかった (直接 `chromium --headless --dump-dom` は動作するためテスト方法の問題の可能性が高く、原因は未特定)。アプリはプロファイルを `~/snap/chromium/common/tvjp-chrome` に置くため従来通り動作する (2026-12-18 に確認済み)。deb の Depends は `google-chrome-stable | chromium-browser` (どちらか一方) のため、Google Chrome を使う場合に chromium-browser を追加で入れる必要はなく、変更なし。同梱ドライバの最優先は変わらない。

@@ -577,11 +577,40 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   フレームは toplevel サーフェス (とそのサブサーフェス。親のフレーム
   にブリット) のものだけを採用し、カーソル用の 24x24 サーフェスなど
   は採用しない。xdg_toplevel.configure でタイルのサイズを Chrome に
-  伝え、リサイズに追従する (実測: Chrome のサーフェスは configure
-  したサイズより 32x42 px 大きくなる。タイルにはアスペクト比を保って
-  フィットさせる)。入力: タイル上の egui ポインタイベントを
-  wl_pointer (motion / button / axis) に、egui::Key を evdev
-  キーコード (+8 = XKB キーコード) に変換して wl_keyboard に送る。
+  伝え、リサイズに追従する。タイルにはアスペクト比を保ってフィットさせる。
+  (2026-12-19 の修正。実機フィードバックの 3 件。
+  (a) マウスのズレ: 原因は座標変換ではなく Chrome 自身のウィンドウ装飾
+  だった。--app モードの Chrome は configure したサイズの周囲に装飾
+  (左右 16px、上部 34px、下部 8px) を付けて 32x42 px 大きいサーフェスに
+  なり、ビューポート原点が (16, 34) ずれるためクリックが外れていた
+  (実測: サーフェス 1312x762 に対し configure 1280x720。タイル→
+  サーフェス変換自体は正しかった)。
+  (b) キーボードが効かない: 原因はフォーカス不足ではなくキーコードの
+  二重 +8 だった。wl_keyboard は生の evdev コードを送り、+8 するのは
+  クライアント側 (Wayland Book) のため、従来の evdev+8 送信では Chrome
+  がさらに +8 して A→L のようにずれていた。
+  (c) Chrome レベルの全画面化: 埋め込みサーバが toplevel を最初から
+  全画面状態で configure する (クライアントの set/unset_fullscreen は
+  その後も尊重するため F11 での出入りが可能)。Chrome 起動引数の変更は
+  不要。全画面化で Chrome の装飾が消え、サーフェスが configure サイズと
+  一致するため (a) のズレも同時に解消される。ただし Chrome 側で全画面を
+  解除すると装飾が復活し、タイル→サーフェス変換は surface==viewport を
+  前提としているためクリックが (16, 34) ずれる (既知の制限)。
+  あわせて configure に Activated 状態を含め、キーマップの memfd を
+  再バインド時に先頭へ巻き戻すようにした。wl_keyboard.enter は最初の
+  入力時に遅延送信する (configure 時に即送ると Chrome に無視され、以後
+  キーが一切届かなくなることをプローブで確認)。
+  検証: ignored のライブ Chrome プローブテスト (probe_chrome_app_mode /
+  probe_chrome_start_fullscreen、keymap_inspection。
+  `cargo test --release --features wayland probe_ -- --ignored --nocapture
+  --test-threads=1`)。実 Chrome を埋め込みサーバのクライアントとして
+  起動し、outer==inner==1280x720・フレーム 1280x720、テキストフィールド
+  への A/B/O と Shift+A の入力、ボタン中心へのクリック着地を確認
+  (両プローブとも PASS)。ネストした weston 上の GUI でも TVer 日テレ系
+  のクリック切替とタイルへの全画面表示を確認 (2026-12-19)。)
+  入力: タイル上の egui ポインタイベントを
+  wl_pointer (motion / button / axis) に、egui::Key を生の evdev
+  キーコードに変換して wl_keyboard に送る。
   修飾キー (Shift / Ctrl / Alt) は wl_keyboard.modifiers で送る。
   キーマップは xkbcommon で "us" レイアウトをコンパイルし、memfd
   経由で渡す。ポインタ・キーボード・出力はクライアントごとに管理する
