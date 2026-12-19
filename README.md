@@ -56,7 +56,7 @@ sudo make install PREFIX=/usr/local
 deb パッケージで入れる場合:
 
 ```sh
-sudo dpkg -i tvjp_0.2.0-2_amd64.deb
+sudo dpkg -i tvjp_0.2.0-4_amd64.deb
 ```
 
 deb は次を入れます: バイナリ (`/usr/bin/tvjp`、旧名 `tv-viewer` は
@@ -178,6 +178,8 @@ ABEMA の編成は頻繁に変わるため、チャンネルが増減したと�
   chromedriver が同梱されます (`/usr/lib/tvjp/chromedriver` /
   `~/.local/lib/tvjp/chromedriver`)。同梱されていない古い
   インストールでは、`~/.local/bin/chromedriver` に置いてください。
+  別ユーザーで使う場合は deb を入れ直してください (同梱の chromedriver
+  は全ユーザーから使えます。古い deb (0.2.0-1) には同梱されていません)。
   Google Chrome のバージョンと chromedriver のメジャーバージョンが
   合っていることも確認してください。`/tmp` がいっぱいの場合も
   Chrome のセッション作成が失敗します (`failed to write prefs file`

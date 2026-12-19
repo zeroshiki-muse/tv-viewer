@@ -82,8 +82,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
     // Headless: the refresh only fetches data, so no browser window
     // must pop onto the user's desktop.
     let mut backend = ChromeBackend::start_headless_with_profile(profile.clone())
-        .context("cannot start Chrome for refresh")?;
+        .context("チャンネル更新用の Chrome を起動できません")?;
     let mut notes: Vec<String> = Vec::new();
+    let mut driver_failed = false;
     let mut new_text = text.clone();
 
     // ABEMA (API, via the timetable page's origin so fetch works).
@@ -95,6 +96,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         }
         Err(e) => {
             log::warn!("refresh: ABEMA failed: {e:#}");
+            if format!("{e:#}").contains("chromedriver") {
+                driver_failed = true;
+            }
             notes.push("ABEMA 失敗".to_string());
         }
     }
@@ -112,6 +116,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         }
         Err(e) => {
             log::warn!("refresh: Rチャンネル failed: {e:#}");
+            if format!("{e:#}").contains("chromedriver") {
+                driver_failed = true;
+            }
             notes.push("Rチャンネル 失敗".to_string());
         }
     }
@@ -124,6 +131,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         }
         Err(e) => {
             log::warn!("refresh: TVer failed: {e:#}");
+            if format!("{e:#}").contains("chromedriver") {
+                driver_failed = true;
+            }
             notes.push("TVer 失敗".to_string());
         }
     }
@@ -136,6 +146,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         }
         Err(e) => {
             log::warn!("refresh: TBS FREE failed: {e:#}");
+            if format!("{e:#}").contains("chromedriver") {
+                driver_failed = true;
+            }
             notes.push("TBS FREE 失敗".to_string());
         }
     }
@@ -154,6 +167,9 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
         }
         Err(e) => {
             log::warn!("refresh: YouTube ニュース failed: {e:#}");
+            if format!("{e:#}").contains("chromedriver") {
+                driver_failed = true;
+            }
             notes.push("YouTube ニュース 失敗".to_string());
         }
     }
@@ -165,7 +181,15 @@ fn run_refresh_inner(config_path: &Path) -> Result<(String, Arc<Config>)> {
             .with_context(|| format!("cannot write {}", config_path.display()))?;
     }
     let config = Arc::new(Config::load(config_path).context("cannot reload channels.toml")?);
-    let summary = format!("チャンネル更新: {}", notes.join(" / "));
+    let mut summary = format!("チャンネル更新: {}", notes.join(" / "));
+    // Every section failed because the driver never came up (e.g. a
+    // broken chromedriver): say so and point at the remedy instead
+    // of leaving a bare list of failures.
+    if driver_failed && notes.iter().all(|n| n.ends_with("失敗")) {
+        summary.push_str(
+            "（chromedriver が起動しませんでした。deb パッケージでインストールした場合は deb を入れ直してください）",
+        );
+    }
     Ok((summary, config))
 }
 

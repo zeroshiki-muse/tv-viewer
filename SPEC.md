@@ -127,16 +127,19 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 ## deb パッケージ
 
 `scripts/build-deb.sh` でバイナリ deb を組み立てる
-(`tvjp_0.2.0-2_amd64.deb` と `tvjp-debug_0.2.0-1_all.deb` を `deb/` に作る。
+(`tvjp_0.2.0-4_amd64.deb` と `tvjp-debug_0.2.0-4_all.deb` を `deb/` に作る。
 deb ファイルは git 管理外)。PPA 向けのソースパッケージではなく、
 シンプルなバイナリ deb である。Rust の依存関係 (thirtyfour、eframe、
 tokio など) はビルド時に cargo が解決してバイナリに組み込むため、
 deb 化では個別のパッケージ化は不要。PPA をやることになったらそのときに
 ソースパッケージ化する (control ファイルの内容やファイル配置は流用できる)。
 
-- バージョン: Cargo.toml のバージョン (0.2.0) に Debian リビジョン -2
-  を付けたもの (0.2.0-2)。スクリプトが Cargo.toml から読む。
+- バージョン: Cargo.toml のバージョン (0.2.0) に Debian リビジョン -4
+  を付けたもの (0.2.0-4)。スクリプトが Cargo.toml から読む。
   -1 から -2 への上げは chromedriver の同梱 (2026-12-19 の問題1の修正)。
+  -2 から -3 への上げは chromedriver のバージョン照合とダウンロード
+  フォールバック。-3 から -4 への上げは chromedriver がない場合の
+  エラーメッセージ改善 (2026-12-19 の問題3の再調査)。
   アプリ本体のバージョンは 0.2.0 のまま。
 - ビルド: ビルドマシン上で `cargo build --workspace --release`。
   非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
@@ -205,6 +208,46 @@ deb 化では個別のパッケージ化は不要。PPA をやることになっ
   従来は GUI が stderr のエラーだけで無言終了していたが、2026-12-19 からは
   理由と対処法を示す小さなウィンドウを出してから終了する
   (`src/main.rs` の `missing_config_error`)。
+
+- 別ユーザーでの実行の再調査 (2026-12-19 の問題3): 前回の修正 (deb への
+  chromedriver 同梱、channels.toml 未検出時のエラー表示) の後も、別ユーザーで
+  チャンネルが表示されずチャンネル更新もできないと報告された。再調査の結果、
+  インストールされている deb は 0.2.0-1 のままで、0.2.0-3 は `deb/` にあるが
+  未インストールだった (`dpkg -l tvjp` で確認)。0.2.0-1 は chromedriver を
+  同梱していないため `/usr/lib/tvjp/chromedriver` が存在せず、別ユーザーでは
+  `--diagnostics` が `chromedriver: null` / `selenium_chrome: false` となり
+  チャンネル更新ができない。これが更新失敗の原因である。一方
+  `/usr/share/tvjp/channels.toml` は 0.2.0-1 由来で存在し、インストール済み
+  バイナリの `--diagnostics` でも新規ユーザー相当 (HOME を空の一時ディレクトリ)
+  でもシステム既定から 143ch が読めることを確認したため、「チャンネルが全く
+  表示されない」点は deb 未インストールだけでは説明できない。別ユーザーが
+  実行したバイナリが `/usr/bin/tvjp` (0.2.0-1) か `~/.local/bin/tvjp`
+  (他ユーザーからは読めない。`~/.local` は 700) かは未確認であり、deb
+  0.2.0-4 のインストール後の実ユーザーでの再確認が必要。deb 0.2.0-3 の
+  中身は `dpkg-deb --contents` で確認済み (chromedriver は root:root
+  755、channels.toml は root:root 644 で全ユーザーから読める) で、
+  `dpkg-deb -x` で展開したツリーから新規ユーザー相当で `--diagnostics`
+  を実行し、chromedriver が解決され `selenium_chrome: true` になることと、
+  展開した channels.toml が読める (141ch) ことを確認した。
+  仮説「deb をインストールすれば別ユーザーでも表示・更新できる」は
+  `--diagnostics` の範囲で検証済みで、GUI での実ユーザー確認が残っている。
+  コード側の修正: chromedriver がない場合のエラーを日本語で対処法付きに
+  した (`src/chrome.rs` の `start_inner` と `run_driver` のエラー、
+  `src/refresh.rs` の context)。チャンネル更新に失敗するとステータス行に
+  「チャンネル更新に失敗: チャンネル更新用の Chrome を起動できません: ...」
+  と出る。さらに、ドライバが壊れていて全セクションが失敗した場合
+  (最後の手段の候補で起動を試みて失敗する形) は、従来は「ABEMA 失敗 / ...」
+  だけだったが、要約の末尾に「chromedriver が起動しませんでした。
+  deb パッケージでインストールした場合は deb を入れ直してください」と
+  対処法を付ける (`src/refresh.rs` の `driver_failed`。全セクション失敗
+  かついずれかの失敗理由に chromedriver が含まれる場合のみ)。
+  channels.toml がどこにもない場合のエラーウィンドウは前回から
+  あり、deb の入れ直しを案内する文言になっている。
+  なお、調査中に実機の deb が 0.2.0-3 にインストールされた (実機での作業)。
+  インストール後の確認: 新規ユーザー相当で `/usr/bin/tvjp --diagnostics`
+  を実行し、chromedriver が `/usr/lib/tvjp/chromedriver` から解決され
+  `selenium_chrome: true` になることと、channels.toml がシステム既定から
+  読める (9ch / 141ch) ことを確認した。
 
 ## 起動方法
 

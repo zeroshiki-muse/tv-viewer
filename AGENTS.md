@@ -76,16 +76,24 @@
 - インストール: `make install` (既定 PREFIX は `~/.local`。インストール済み
   `channels.toml` は保持される。`make install FEATURES=cef` で CEF ランタイム
   も入る)
-- deb: `./scripts/build-deb.sh` で `tvjp_0.2.0-1_amd64.deb` と
-  `tvjp-debug_0.2.0-1_all.deb` を `deb/` に作る (git 管理外)。
+- deb: `./scripts/build-deb.sh` で `deb/` に作る (git 管理外。
+  リビジョンはスクリプト内の `DEB_VERSION`。現在は 0.2.0-4)。
   `sudo dpkg -i` での実インストールテストはできないため、dpkg-deb
-  での検証と展開後のスモークテストで代用する。
+  での検証と展開後のスモークテストで代用する。deb をリビルドするたびに、
+  報告に deb ファイルのフルパスとインストールコマンドを書くこと。
 - channels.toml の探索順: `--channels` 引数 → `./channels.toml` →
   `~/tvjp/channels.toml` → `/usr/share/tvjp/channels.toml` (deb の既定)
   → 実行ファイルの隣。システム既定から読んだ場合は初回起動時に
   `~/tvjp/channels.toml` へコピーする (`src/config.rs` の
   `writable_config`。コピー失敗時は読み取り専用で継続する)。
 - 1seg 回帰テスト: 録画 ch27 TS のヘッドレス復号が 424 フレームであること。
+- 別ユーザー相当のテスト: `HOME=<空の一時ディレクトリ>` で
+  `tvjp --diagnostics` を実行し、`chromedriver` が解決され
+  `selenium_chrome: true` になることと、`channels.toml` が
+  `/usr/share/tvjp/channels.toml` から読めることを確認する。deb の中身は
+  `dpkg-deb --contents` (パーミッション) と `dpkg-deb -x` で展開しての
+  `--diagnostics` で検証する。実ユーザーでの確認は `sudo dpkg -i` が
+  必要でエージェントにはできないため、実機での確認が必要。
 - DRM テスト: 既定は代表 5 チャンネルの軽量化テスト
   (`TVJP_FULL_DRM_TEST=1` で全チャンネル)。
 - GUI テストは Xvfb 下で行う。テストは各サービスごとに 1 チャンネルだけ
