@@ -1,5 +1,15 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## 0.6.0 として GitHub リリース (2026-12-19)
+
+- tvjp 0.6.0 の GitHub リリース。deb（`tvjp_0.6.0-1_amd64.deb`、`tvjp-debug_0.6.0-1_all.deb`）を GitHub リリースに添付した。PPA は未定。
+- バージョンを 0.5.0 から 0.6.0 に上げた（deb リビジョンは新しい上流バージョンのため -1 に戻した）。
+- Embedded Wayland Server を標準で有効にした（`wayland` feature がデフォルトに。`make install FEATURES=wayland` は不要。`--no-default-features` で外せる）。Wayland セッションでは Chrome が tvjp 内蔵の Wayland サーバで動き、タイルに表示される。X11 経路は残し、切り替えは `WAYLAND_DISPLAY` の有無のみ。サーバ起動失敗時は X11 方式にフォールバックする。
+- chromedriver は同梱しない（0.5.0 からの方針。ブラウザのバージョンは環境で変わるため、インストール済み Chrome に合うものを自動ダウンロードする）。
+- 既知の制限：F11 で Chrome の全画面を解除するとクリックが (16, 34) ずれる。Chromium では DRM（TVer/ABEMA/NHK ONE）が再生できない。
+- インストール：`sudo dpkg -i ~/tvjp/deb/tvjp_0.6.0-1_amd64.deb ~/tvjp/deb/tvjp-debug_0.6.0-1_all.deb`（実インストールと実ユーザーでの確認は実機での作業が必要）。
+- 検証: `cargo build --workspace --release`（既定＝wayland入り）成功（20.20秒、警告は既存の2件のみ）。`cargo test --workspace --release` は 62 passed（tvjp）+ 2 passed（tv-player）、0 failed。録画 ch27 TS ヘッドレス復号は 424 フレーム（packets=1108、audio 663、NHK携帯G・東京）。DRM 軽量化テスト PASS（57.32秒）。X11 回帰（Xvfb :103）：ワンセグ ch27 ライブ再生（ロック、15.0fps）、TVer 日テレ系・ABEMA SPECIAL 2・NHK ONE（NHK G）はいずれも played=true / soundOn=true / fullscreen=true。初回コピー検証（新規ユーザー相当、cwd を /tmp にして起動）：`~/tvjp/channels.toml` がシステム既定から初回コピーされ（内容一致）、ワンセグ ch27 がライブ再生（ロック、14.9fps、1241フレーム表示。1回目はチューナーのロックが取れずフレームが出なかったが、再実行でロックした一時的なもの）。ネストした weston での Wayland 経路：TVer 日テレ系がタイルに表示（960x470、frame_serial 667、embedded_wayland はクライアント 2・toplevel_mapped=true・target/configured/frame いずれも 960x470、drive_player は played=true / soundOn=true / fullscreen=true）。ワンセグ ch27 も同じ weston 内でライブ再生（ロック、15.0fps）。ライブ Chrome プローブ 4 件 PASS（probe_chrome_tile_size_1324x764 / probe_back_forward / probe_chrome_app_mode / probe_chrome_start_fullscreen、28.84秒）。`--no-default-features` ビルドも成功（wayland を外せる構成を維持）。
+
 ## 0.5.0 として GitHub リリース (2026-12-19)
 
 - tvjp 0.5.0 の初回 GitHub リリース。deb（`tvjp_0.5.0-1_amd64.deb`、`tvjp-debug_0.5.0-1_all.deb`）を GitHub リリースに添付した。PPA は未定。

@@ -127,19 +127,19 @@ make uninstall   # PREFIX/DESTDIR を指定した場合は同じものを付け�
 ## deb パッケージ
 
 `scripts/build-deb.sh` でバイナリ deb を組み立てる
-(`tvjp_0.5.0-1_amd64.deb` と `tvjp-debug_0.5.0-1_all.deb` を `deb/` に作る。
+(`tvjp_0.6.0-1_amd64.deb` と `tvjp-debug_0.6.0-1_all.deb` を `deb/` に作る。
 deb ファイルは git 管理外)。PPA 向けのソースパッケージではなく、
 シンプルなバイナリ deb である。Rust の依存関係 (thirtyfour、eframe、
 tokio など) はビルド時に cargo が解決してバイナリに組み込むため、
 deb 化では個別のパッケージ化は不要。PPA をやることになったらそのときに
 ソースパッケージ化する (control ファイルの内容やファイル配置は流用できる)。
 
-- バージョン: Cargo.toml のバージョン (0.5.0) に Debian リビジョン -1
-  を付けたもの (0.5.0-1)。スクリプトが Cargo.toml から読む。
+- バージョン: Cargo.toml のバージョン (0.6.0) に Debian リビジョン -1
+  を付けたもの (0.6.0-1)。スクリプトが Cargo.toml から読む。
   0.2.0 系列では -1 から -4 まで上がった (-2 は chromedriver の同梱、
   -3 は chromedriver のバージョン照合とダウンロードフォールバック、
   -4 は chromedriver がない場合のエラーメッセージ改善)。
-  新しい上流バージョン 0.5.0 ではリビジョンを -1 に戻した。
+  新しい上流バージョン 0.6.0 ではリビジョンを -1 に戻した。
 - ビルド: ビルドマシン上で `cargo build --workspace --release`。
   非対話 SSH では cargo が PATH にないため、スクリプトの先頭で
   `export PATH="$HOME/.cargo/bin:$PATH"` する。バイナリは
@@ -582,15 +582,15 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   500 ms ごとに親の状態を X11 で確認。別ワークスペースに移った
   場合も同様に隠れる)。
   制限: この方式は X11 限定。Wayland では下の Embedded Wayland
-  Server を使う (`wayland` feature が必要。feature なしのビルド
-  では Wayland で連動しない)。フォーカスは親と Chrome で別々
+  Server を使う (`wayland` feature が既定で有効 (0.6.0 から)。`--no-default-features`
+  のビルドでは Wayland で連動しない)。フォーカスは親と Chrome で別々
   (Chrome 側をクリックすると Chrome にフォーカスが移る)。速い
   ドラッグでは Chrome が一瞬遅れて追従する。装飾除去は xfwm4 で
   確認済み (プロパティの型を `_MOTIF_WM_HINTS` アトムにしないと
   xfwm4 は無視する。実装は `src/xwin.rs`、std のみで X11 プロト
   コルを直接話す)。
 - **Wayland では Embedded Wayland Server で Chrome をタイルに埋め込む**
-  (2026-12-19, `wayland` feature。問題2の対応)。Wayland では X11 の
+  (2026-12-19, `wayland` feature。0.6.0 から既定で有効。問題2の対応)。Wayland では X11 の
   ウィンドウ操作が使えないため、tvjp 自身が最小限の Wayland サーバに
   なる (godot_wayland を参考にした方式。Godot 内に Wayland サーバを
   埋め込むモジュールと同様の発想で、tvjp 内にサーバを埋め込み、Chrome
@@ -712,10 +712,9 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   (wl_callback.done) は commit ごとに送る (送らないと Chrome が描画
   を止める)。環境判定: `WAYLAND_DISPLAY` が設定されていれば Wayland
   方式 (DISPLAY の有無は見ない。GNOME Wayland では DISPLAY=:1
-  (Xwayland) も設定されているため)。`wayland` feature は既定で無効
-  (オプトイン。CEF / Servo と同様)。`make install FEATURES=wayland`
-  で有効化する。feature なしのビルドでは Wayland 環境でも X11 方式
-  のまま (連動しない)。再生そのものは WebDriver の drive_player が
+  (Xwayland) も設定されているため)。`wayland` feature は 0.6.0 から既定で有効
+  (`--no-default-features` で外せる。CEF / Servo は引き続きオプトイン)。
+  feature なしのビルドでは Wayland 環境でも X11 方式のまま (連動しない)。再生そのものは WebDriver の drive_player が
   行う (X11 方式と同じ)。サーバの起動失敗時は X11 方式にフォール
   バックする (警告ログを出す)。`tvjp --diagnostics` に `wayland` /
   `embedded_wayland` を追加。
@@ -1096,7 +1095,7 @@ Xvfb 下で「クリックが約 22px 下にずれる」とされていた件の
 ```json
 {
   "tool": "tvjp",
-  "build": {"version": "0.5.0", "git_commit": "ceaeb1a",
+  "build": {"version": "0.6.0", "git_commit": "ceaeb1a",
             "features": {"cef": false, "servo": false}},
   "paths": {
     "chrome": "/opt/google/chrome/chrome",

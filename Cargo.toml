@@ -17,7 +17,7 @@ members = [".", "player"]
 
 [package]
 name = "tvjp"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later AND CC0-1.0"
 
@@ -26,13 +26,13 @@ license = "GPL-3.0-or-later AND CC0-1.0"
 # (CEF 1.6 GB, servoshell) that block .deb packaging, so the default
 # build is selenium-chrome only. The code stays in the tree; enable
 # with `cargo build --features cef,servo` (see README.md).
-default = []
+default = ["wayland"]
 cef = ["dep:cef"]
 servo = []
 # Embedded Wayland server (see src/wayland_embed.rs): tvjp as a
 # Wayland compositor for Chrome, used on Wayland desktops where the
-# X11 window-follow cannot work. Opt-in like cef/servo; the default
-# build stays selenium-chrome + X11 follow only.
+# X11 window-follow cannot work. Default since 0.6.0 (opt out with
+# `cargo build --no-default-features`); cef/servo stay opt-in.
 wayland = ["dep:wayland-server", "dep:wayland-protocols", "dep:xkbcommon"]
 
 [dependencies]

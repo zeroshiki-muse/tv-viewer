@@ -57,10 +57,12 @@ PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 # Optional Cargo features (space-separated): `cef` and `servo` are
 # opt-in (they pull in large third-party runtimes that block .deb
-# packaging). Default: none (selenium-chrome only).
+# packaging). `wayland` (embedded Wayland server for Chrome on
+# Wayland desktops) is a default feature since 0.6.0; FEATURES=wayland
+# is no longer needed. Default features: wayland (the web backend
+# stays selenium-chrome only).
 #   make install FEATURES=cef         # + CEF fallback backend
 #   make install FEATURES="cef servo" # + CEF and Servo fallbacks
-#   make install FEATURES=wayland     # + embedded Wayland server for Chrome (Wayland desktops)
 FEATURES ?=
 
 

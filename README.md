@@ -54,7 +54,7 @@ sudo make install PREFIX=/usr/local
 deb パッケージで入れる場合:
 
 ```sh
-sudo dpkg -i tvjp_0.5.0-1_amd64.deb
+sudo dpkg -i tvjp_0.6.0-1_amd64.deb
 ```
 
 deb は次を入れます: バイナリ (`/usr/bin/tvjp`、旧名 `tv-viewer` は
@@ -135,7 +135,7 @@ Chrome は別ウィンドウですが、タイル領域にぴったり重ねて�
 チャンネルに切り替えると自動で再生され、動画はウィンドウ内で全画面に
 なります (Chrome ウィンドウ自体は通常のウィンドウのままです)。
 
-Wayland デスクトップ (GNOME など) では、`wayland` feature を有効にしてビルドした場合に限り、tvjp 内の Embedded Wayland Server で Chrome をタイルに埋め込んで表示します (`make install FEATURES=wayland`)。既定ビルドでは Wayland で Chrome は連動しません。
+Wayland デスクトップ (GNOME など) では、tvjp 内の Embedded Wayland Server で Chrome をタイルに埋め込んで表示します (0.6.0 から `wayland` feature が既定で有効。`make install FEATURES=wayland` は不要になった。`--no-default-features` でビルドした場合は Wayland で Chrome は連動しません)。
 
 - NHK ONE はアカウント登録 (ログイン) が必要な場合があります。
   ログインは Chrome のウィンドウの中で行います。ログイン情報

@@ -78,7 +78,7 @@
   `channels.toml` は保持される。`make install FEATURES=cef` で CEF ランタイム
   も入る)
 - deb: `./scripts/build-deb.sh` で `deb/` に作る (git 管理外。
-  リビジョンはスクリプト内の `DEB_VERSION`。現在は 0.5.0-1)。
+  リビジョンはスクリプト内の `DEB_VERSION`。現在は 0.6.0-1)。
   `sudo dpkg -i` での実インストールテストはできないため、dpkg-deb
   での検証と展開後のスモークテストで代用する。deb をリビルドするたびに、
   報告に deb ファイルのフルパスとインストールコマンドを書くこと。
@@ -121,7 +121,7 @@
 
 ## Wayland
 
-- Embedded Wayland Server (`wayland` feature、既定で無効・オプトイン、`make install FEATURES=wayland`)。tvjp 自身が Wayland サーバになり、Chrome をクライアントとして起動して egui のタイルに合成する。X11 方式は残し、`WAYLAND_DISPLAY` の有無で切り替える。サーバ起動失敗時は X11 方式にフォールバックする。
+- Embedded Wayland Server (`wayland` feature、0.6.0 から既定で有効。`--no-default-features` で外せる)。tvjp 自身が Wayland サーバになり、Chrome をクライアントとして起動して egui のタイルに合成する。X11 方式は残し、`WAYLAND_DISPLAY` の有無で切り替える。サーバ起動失敗時は X11 方式にフォールバックする。
 - 2026-12-19 の修正 (実機フィードバックの 3 件): マウスのズレは Chrome 自身の --app モードの装飾 (サーフェスが configure より 32x42 px 大きい、ビューポート原点 (16, 34)) が原因で、サーバ側の全画面化で解消。キーボードが効かないのは evdev+8 の二重加算が原因で、生 evdev を送るように修正。Chrome レベルの全画面化はサーバが toplevel を最初から全画面状態で configure (F11 での出入り可)。ライブ Chrome プローブ: `cargo test --release --features wayland probe_ -- --ignored --nocapture --test-threads=1`。ネストした weston での GUI テストでは画面ロックを経た後のクリックが届かなくなることがあるため、weston は `--idle-time=0` で起動すること。
 - SSH は tty セッションのため、GUI 作業には実セッションの `WAYLAND_DISPLAY` と `XDG_RUNTIME_DIR`（例: `/run/user/<uid>/wayland-0`）を指定する（`loginctl` で確認すること）。
 - 実セッションでのテストは短時間・最小限にし、終了後はテストプロセスを確実に終了させること。他のユーザーのウィンドウや設定に触れないこと。
