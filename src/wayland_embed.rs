@@ -93,6 +93,10 @@ struct Shared {
     latest: Option<Frame>,
     serial: u64,
     target_size: (u32, u32),
+    /// Size last sent to Chrome in an xdg configure.
+    configured: (u32, u32),
+    /// Last pointer position sent to Chrome (surface pixels).
+    last_pointer: (f64, f64),
     clients: usize,
     toplevel_mapped: bool,
 }
@@ -177,6 +181,17 @@ impl EmbeddedServer {
 
     pub fn toplevel_mapped(&self) -> bool {
         self.shared.lock().unwrap().toplevel_mapped
+    }
+
+    /// Tile<->surface sizes for click-offset diagnosis: the size
+    /// the GUI last asked for (set_size), the size actually
+    /// configured to Chrome, the size of the latest published
+    /// frame, and the last pointer position sent to Chrome
+    /// (surface pixels).
+    pub fn surface_info(&self) -> ((u32, u32), (u32, u32), (u32, u32), (f64, f64)) {
+        let s = self.shared.lock().unwrap();
+        let frame = s.latest.as_ref().map(|f| (f.width, f.height)).unwrap_or((0, 0));
+        (s.target_size, s.configured, frame, s.last_pointer)
     }
 
     pub fn set_modifiers(&self, depressed: u32) {
@@ -461,6 +476,13 @@ impl CompositorState {
         t.pending_serial = Some(serial);
         t.configured = target;
         t.needs_configure = false;
+        self.shared.lock().unwrap().configured = target;
+        log::info!(
+            "[wl] configure {}x{} fullscreen={} serial={serial}",
+            target.0,
+            target.1,
+            t.fullscreen
+        );
     }
 
     fn read_buffer(&self, buffer: &WlBuffer) -> Option<Frame> {
@@ -574,6 +596,16 @@ impl CompositorState {
                         shared.serial += 1;
                     }
                     } else {
+                        let prev =
+                            shared.latest.as_ref().map(|f| (f.width, f.height));
+                        if prev != Some((frame.width, frame.height)) {
+                            log::info!(
+                                "[wl] frame size now {}x{} (was {:?})",
+                                frame.width,
+                                frame.height,
+                                prev
+                            );
+                        }
                         shared.latest = Some(frame);
                         shared.serial += 1;
                         shared.toplevel_mapped = true;
@@ -1329,16 +1361,31 @@ impl CompositorState {
                 kb.modifiers(serial, depressed, 0, 0, 0);
             }
             InputEvent::Resize { width, height } => {
-                self.shared.lock().unwrap().target_size = (width, height);
-                if let Some(t) = &mut self.toplevel {
-                    t.needs_configure = true;
+                let mut shared = self.shared.lock().unwrap();
+                if shared.target_size != (width, height) {
+                    log::info!(
+                        "[wl] resize target {width}x{height} (was {}x{})",
+                        shared.target_size.0,
+                        shared.target_size.1
+                    );
+                    shared.target_size = (width, height);
+                    if let Some(t) = &mut self.toplevel {
+                        t.needs_configure = true;
+                    }
                 }
             }
             InputEvent::PointerMotion { x, y } => {
                 self.pointer_pos = (x, y);
+                self.shared.lock().unwrap().last_pointer = (x, y);
                 self.pointer_motion_inner();
             }
             InputEvent::PointerButton { button, pressed } => {
+                log::info!(
+                    "[wl] pointer button {button:#x} {} at ({:.1},{:.1})",
+                    if pressed { "pressed" } else { "released" },
+                    self.pointer_pos.0,
+                    self.pointer_pos.1
+                );
                 if !self.pointer_inside {
                     self.pointer_motion_inner();
                 }
@@ -1568,7 +1615,7 @@ mod tests {
     }
 
     // ---- live-Chrome probe (ignored: needs google-chrome +
-    // chromedriver on ubuntu-sub; observational, prints PROBE lines).
+    // chromedriver on the test machine; observational, prints PROBE lines).
     //
     // Drives a real Chrome as a client of the embedded server and
     // measures what the compositor cannot see from the inside:
@@ -1634,10 +1681,15 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
         tokio::time::sleep(Duration::from_millis(1000)).await;
     }
 
-    async fn probe_run(start_fullscreen: bool) {
-        let tag = if start_fullscreen { "fullscreen" } else { "app" };
+    async fn probe_run(start_fullscreen: bool, width: u32, height: u32) {
+        let tag = format!(
+            "{}-{}x{}",
+            if start_fullscreen { "fullscreen" } else { "app" },
+            width,
+            height
+        );
         let server = EmbeddedServer::start().expect("start embedded server");
-        server.set_size(1280, 720);
+        server.set_size(width, height);
         let dir = std::env::temp_dir()
             .join(format!("tvjp-wl-probe-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1686,7 +1738,7 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
             if start_fullscreen {
                 caps.add_arg("--start-fullscreen").expect("arg");
             }
-            caps.add_arg("--window-size=1280,720").expect("arg");
+            caps.add_arg(&format!("--window-size={width},{height}")).expect("arg");
             caps.add_arg("--no-first-run").expect("arg");
             caps.add_arg("--password-store=basic").expect("arg");
             caps.add_arg("--disable-blink-features=AutomationControlled")
@@ -1739,11 +1791,19 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
         {
             failures.push(format!("window chrome width: {geo}"));
         }
+        // The viewport must be exactly the configure size: if
+        // Chrome keeps another size (e.g. the wl_output mode),
+        // surface points no longer map 1:1 to page points.
+        if geo.get("iw").and_then(|v| v.as_f64()) != Some(width as f64)
+            || geo.get("ih").and_then(|v| v.as_f64()) != Some(height as f64)
+        {
+            failures.push(format!("inner size is not {width}x{height}: {geo}"));
+        }
 
         // Frame top rows: titlebar (Chrome gray) vs page white.
         if let Some((w, h, rgba, _)) = server.latest_frame(0) {
-            if (w, h) != (1280, 720) {
-                failures.push(format!("frame is {w}x{h}, want 1280x720"));
+            if (w, h) != (width, height) {
+                failures.push(format!("frame is {w}x{h}, want {width}x{height}"));
             }
             let row_mean = |y0: usize, y1: usize| -> (f64, f64, f64) {
                 let mut acc = (0u64, 0u64, 0u64);
@@ -1816,6 +1876,31 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
         probe_click(&server, 200.0, 330.0 + dy).await;
         let c2 = probe_eval(&driver, "return window.clicks;").await;
         eprintln!("PROBE [{tag}] click at surface (200,{:.0}): {c2}", 330.0 + dy);
+        // Click 3: near the surface's bottom-right corner. If the
+        // viewport is smaller than the surface (Chrome kept the
+        // wl_output mode size instead of the configure size), this
+        // point is outside the page and reports nothing; if the
+        // viewport is stretched over the surface, it reports scaled
+        // coords. It must report exactly (cx, cy).
+        let (cx, cy) = (width as f64 - 10.0, height as f64 - 10.0);
+        probe_eval(&driver, "window.clicks=[]; return true;").await;
+        probe_click(&server, cx, cy).await;
+        let c3 = probe_eval(&driver, "return window.clicks;").await;
+        eprintln!("PROBE [{tag}] click at surface ({cx:.0},{cy:.0}): {c3}");
+        if c3.to_string() != format!("[[\"doc\",{cx:.0},{cy:.0}]]") {
+            failures.push(format!(
+                "click at ({cx:.0},{cy:.0}) reported {c3}, want doc click at that point"
+            ));
+        }
+        // Click 4: a mid-page point. A stretched viewport reports
+        // scaled coords here; a 1:1 viewport reports (1000, 600).
+        probe_eval(&driver, "window.clicks=[]; return true;").await;
+        probe_click(&server, 1000.0, 600.0).await;
+        let c4 = probe_eval(&driver, "return window.clicks;").await;
+        eprintln!("PROBE [{tag}] click at surface (1000,600): {c4}");
+        if c4.to_string() != "[[\"doc\",1000,600]]" {
+            failures.push(format!("click at (1000,600) reported {c4}"));
+        }
 
         let _ = driver.quit().await;
         let _ = child.kill();
@@ -1837,13 +1922,23 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
     #[tokio::test]
     #[ignore]
     async fn probe_chrome_app_mode() {
-        probe_run(false).await;
+        probe_run(false, 1280, 720).await;
     }
 
     #[tokio::test]
     #[ignore]
     async fn probe_chrome_start_fullscreen() {
-        probe_run(true).await;
+        probe_run(true, 1280, 720).await;
+    }
+
+    /// Non-1280x720 configure: the real-desktop tile is 1324x764
+    /// while the embedded server advertises a 1280x720 wl_output
+    /// mode, so this checks whether Chrome's viewport still equals
+    /// the configure size (and clicks still land 1:1) there.
+    #[tokio::test]
+    #[ignore]
+    async fn probe_chrome_tile_size_1324x764() {
+        probe_run(false, 1324, 764).await;
     }
 
     /// Back/Forward mouse buttons: two local pages, then wl_pointer

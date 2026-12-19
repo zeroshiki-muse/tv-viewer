@@ -643,6 +643,42 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   再バインド時に先頭へ巻き戻すようにした。wl_keyboard.enter は最初の
   入力時に遅延送信する (configure 時に即送ると Chrome に無視され、以後
   キーが一切届かなくなることをプローブで確認)。
+  2026-12-19 の追記 (実機でまだズレが目立つ、~14:18 JST のフィードバック)。
+  原因はさらに 2 つあった。(1) `follow_chrome` (`src/app.rs`) がタイルの
+  画面上の位置 (`ViewportInfo::inner_rect`) を要求してからサイズを決めて
+  いたが、Wayland では winit の `inner_position()` が失敗して `inner_rect`
+  が None になる (egui-winit 0.38 のソースで確認) ため、`set_size` が一度も
+  送られず、サーフェスが 1280x720 の既定のままだった。修正: Wayland 経路
+  では `inner_rect` を要求せず、タイルのサイズだけで `set_size` を送る
+  (位置は不要。X11 経路は従来通り)。(2) 入力変換が Image の Response
+  矩形を使っていたが、`ui.centered_and_justified` が Response 矩形をタイル
+  全体に引き伸ばす (main_justify + cross_justify) 一方、egui 0.38 の
+  `Image::ui` はテクスチャを要求した 16:9 の `size` にアスペクトフィット
+  させて Response 矩形の中央に描く (`allocate_exact_size` が
+  `align_size_within_rect(calc_size, response_rect)` を返す) ため、実際の
+  描画矩形は Response 矩形より小さく、レターボックス分のズレが出ていた
+  (960x518 タイルで描画矩形は 920.9x496.9、オフセット (19.5, 10.5))。
+  修正: `web_paint_rect()` (`src/app.rs`) で描画矩形を求め、Wayland への
+  入力転送はその矩形を通して変換する。`chrome_tile_rect` (set_size・X11
+  配置・デバッグ状態用) は Response 矩形のまま。あわせて、500 ms
+  キープアライブによる `set_size` 再送でサイズが変わっていないのに
+  configure を送り直していたのをやめた (サイズ変化時のみ
+  `needs_configure` を立てる)。
+  診断: `TVJP_DEBUG_STATE` の `web_tile` (tile_rect /
+  pixels_per_point) と `chrome.embedded_wayland` (target_size /
+  configured_size / frame_size / last_pointer) に加え、`[wl] web tile
+  geometry` デバッグログで Response 矩形 (img_rect) と描画矩形
+  (paint_rect)、avail / size / web_size を出す。`[wl] tile->surface
+  set_size` / `[wl] resize target` / `[wl] configure` / `[wl] frame size
+  now` / `[wl] pointer button` のログも追加。
+  検証: ignored のライブ Chrome プローブテスト
+  `probe_chrome_tile_size_1324x764` を追加 (`probe_run` をサイズ引数付きに
+  一般化)。1324x764 の configure でもフレーム 1324x764・クリック 1:1 着地
+  を確認 (PASS)。ネストした weston 上の統合アプリでプローブページを使った
+  end-to-end クリック確認: ボタン中心 (200, 330) に画面クリックすると
+  ページ (199, 328) に着地 (誤差 -1, -2 px)、タイル端付近 (900, 450)
+  では (899, 449) に着地 (誤差 -1, -1 px)。実機デスクトップでの確認は
+  未実施 (利用者の作業)。
   検証: ignored のライブ Chrome プローブテスト (probe_chrome_app_mode /
   probe_chrome_start_fullscreen、keymap_inspection。
   `cargo test --release --features wayland probe_ -- --ignored --nocapture

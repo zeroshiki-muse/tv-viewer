@@ -97,11 +97,17 @@ pub struct ViewerApp {
     /// captured each frame while a Chrome channel is active, so the
     /// Chrome window can be overlaid exactly on the tile.
     chrome_tile_rect: Option<egui::Rect>,
+    /// Last (image rect, texture size) logged by the geometry probe.
+    chrome_tile_geom_last: Option<(egui::Rect, (u32, u32))>,
     /// Last tile rect sent to the Chrome backend (physical pixels),
     /// for change detection.
     chrome_follow_last: Option<(i32, i32, u32, u32)>,
     /// When the last Follow was sent (keep-alive throttle).
     chrome_follow_last_sent: Option<Instant>,
+    /// pixels_per_point used for the last tile->surface set_size
+    /// (tile points -> physical pixels), for click-offset
+    /// diagnosis in the debug state.
+    chrome_tile_ppp: f32,
     /// A Chrome navigation waiting for the first Follow, so the
     /// session is created with the correct --window-position hint
     /// (the tile rect) instead of the (100,100) default. Fired from
@@ -229,8 +235,10 @@ impl ViewerApp {
             web: None,
             chrome: None,
             chrome_tile_rect: None,
+            chrome_tile_geom_last: None,
             chrome_follow_last: None,
             chrome_follow_last_sent: None,
+            chrome_tile_ppp: 1.0,
             pending_chrome_navigate: None,
             parent_win: None,
             parent_win_last_try: None,
@@ -557,8 +565,10 @@ impl ViewerApp {
         // The tile rect is gone with the window; the next Chrome
         // channel re-sends it from the first frame.
         self.chrome_tile_rect = None;
+        self.chrome_tile_geom_last = None;
         self.chrome_follow_last = None;
         self.chrome_follow_last_sent = None;
+        self.chrome_tile_ppp = 1.0;
         self.pending_chrome_navigate = None;
     }
 
@@ -784,6 +794,46 @@ impl ViewerApp {
     /// changes (plus a ~500 ms keep-alive so Chrome stays just above
     /// the parent after a click raises the parent).
     fn follow_chrome(&mut self, ctx: &egui::Context) {
+        let Some(tile) = self.chrome_tile_rect else {
+            return;
+        };
+        let ppp = ctx.pixels_per_point();
+        let w = (tile.width() * ppp).round().max(1.0) as u32;
+        let h = (tile.height() * ppp).round().max(1.0) as u32;
+        self.chrome_tile_ppp = ppp;
+        // Embedded Wayland: no window to move; the tile size is the
+        // server's configure size (Chrome resizes its surface to it).
+        // Only the SIZE matters here, and the window's screen
+        // position is unknown on Wayland (viewport inner_rect is
+        // None: winit's inner_position() fails there), so the
+        // resize must not be gated on inner_rect — gating it meant
+        // set_size was never sent and the surface stayed at the
+        // 1280x720 default while the tile was whatever the window
+        // layout gave. The 500 ms keep-alive still applies: a
+        // resize that Chrome missed gets re-sent.
+        #[cfg(feature = "wayland")]
+        if let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) {
+            let keep_alive = self
+                .chrome_follow_last_sent
+                .map(|t| t.elapsed() > Duration::from_millis(500))
+                .unwrap_or(true);
+            let size_changed =
+                self.chrome_follow_last.map(|(_, _, lw, lh)| (lw, lh)) != Some((w, h));
+            if size_changed || keep_alive {
+                if size_changed {
+                    log::info!(
+                        "[wl] tile->surface set_size {w}x{h} tile={tile:?} ppp={ppp}"
+                    );
+                }
+                server.set_size(w, h);
+                // Position unknown on Wayland; only the size is
+                // tracked here (the X11 branch below keeps the
+                // full rect when it runs).
+                self.chrome_follow_last = Some((0, 0, w, h));
+                self.chrome_follow_last_sent = Some(Instant::now());
+            }
+            return;
+        }
         let inner = ctx.input(|i| i.viewport().inner_rect);
         if self.chrome_follow_last.is_none() {
             log::debug!(
@@ -794,32 +844,9 @@ impl ViewerApp {
         let Some(inner) = inner else {
             return;
         };
-        let Some(tile) = self.chrome_tile_rect else {
-            return;
-        };
-        let ppp = ctx.pixels_per_point();
         let x = ((inner.min.x + tile.min.x) * ppp).round() as i32;
         let y = ((inner.min.y + tile.min.y) * ppp).round() as i32;
-        let w = (tile.width() * ppp).round().max(1.0) as u32;
-        let h = (tile.height() * ppp).round().max(1.0) as u32;
         let rect = (x, y, w, h);
-        // Embedded Wayland: no window to move; the tile size is the
-        // server's configure size (Chrome resizes its surface to it).
-        // The 500 ms keep-alive still applies: a resize that Chrome
-        // missed gets re-sent.
-        #[cfg(feature = "wayland")]
-        if let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) {
-            let keep_alive = self
-                .chrome_follow_last_sent
-                .map(|t| t.elapsed() > Duration::from_millis(500))
-                .unwrap_or(true);
-            if self.chrome_follow_last != Some(rect) || keep_alive {
-                server.set_size(w, h);
-                self.chrome_follow_last = Some(rect);
-                self.chrome_follow_last_sent = Some(Instant::now());
-            }
-            return;
-        }
         // Parent window id (lazy, for raise-above-parent). Found via
         // _NET_WM_PID on this process; retried every 5 s until found.
         if self.parent_win.is_none()
@@ -925,10 +952,57 @@ impl ViewerApp {
         }
         let inner =
             ui.centered_and_justified(|ui| ui.add(egui::Image::new(&tex).fit_to_exact_size(size)));
+        // The rect the texture is actually painted into (see
+        // `web_paint_rect`): the aspect-fit of the texture into the
+        // requested 16:9 `size`, centered in the Response rect.
+        // `centered_and_justified` stretches the Response rect to
+        // fill the whole tile, so it is NOT the painted rect.
+        let paint_rect = self.web_paint_rect(size, inner.inner.rect);
+        // Geometry probe (debug): Response rect vs painted rect, the
+        // 16:9 size and the texture size. Logged when the rect or
+        // the texture size changes, so the log stays small.
+        let geom_key = (inner.inner.rect, self.web_size);
+        if self.chrome_tile_geom_last != Some(geom_key) {
+            self.chrome_tile_geom_last = Some(geom_key);
+            log::debug!(
+                "[wl] web tile geometry: img_rect={:?} paint_rect={:?} avail={avail:?} size={size:?} web_size={:?} embedded={}",
+                inner.inner.rect,
+                paint_rect,
+                self.web_size,
+                self.is_embedded_wayland_channel()
+            );
+        }
         if self.is_embedded_wayland_channel() {
             self.chrome_tile_rect = Some(inner.inner.rect);
         }
-        self.forward_web_input(ui, inner.inner.rect);
+        // Input must be mapped through the painted rect: the
+        // texture is letterboxed inside the tile, so tile
+        // fractions of the Response rect land off by the
+        // letterbox offset. (The X11 backend needs no mapping:
+        // Chrome is a separate window there.)
+        self.forward_web_input(ui, paint_rect);
+    }
+
+    /// Rect the web texture is actually painted into, for input
+    /// mapping. egui 0.38 `Image::ui` paints into
+    /// `align_size_within_rect(calc_size, response_rect)`; with
+    /// `fit_to_exact_size(size)` the calc size is the aspect-fit of
+    /// the texture (`web_size`) into the requested 16:9 `size`, and
+    /// the centered_and_justified layout centers it in the
+    /// Response rect (which itself is stretched to fill the tile).
+    /// So the painted rect is the aspect-fit, centered — smaller
+    /// than the Response rect whenever the texture aspect differs
+    /// from 16:9 (e.g. a 960x518 surface in a 960x518 tile paints
+    /// as 920.9x496.9). Returns the Response rect when there is no
+    /// texture yet.
+    fn web_paint_rect(&self, size: egui::Vec2, response_rect: egui::Rect) -> egui::Rect {
+        let (tw, th) = (self.web_size.0 as f32, self.web_size.1 as f32);
+        if tw <= 0.0 || th <= 0.0 {
+            return response_rect;
+        }
+        let s = (size.x / tw).min(size.y / th);
+        let ps = egui::vec2(tw * s, th * s);
+        egui::Rect::from_center_size(response_rect.center(), ps)
     }
 
     /// Forward egui pointer/keyboard input over the web tile to CEF.
@@ -1392,10 +1466,15 @@ impl ViewerApp {
             });
             #[cfg(feature = "wayland")]
             if let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) {
+                let (target, configured, frame, pointer) = server.surface_info();
                 obj["embedded_wayland"] = serde_json::json!({
                     "socket": server.socket_name(),
                     "clients": server.clients(),
                     "toplevel_mapped": server.toplevel_mapped(),
+                    "target_size": [target.0, target.1],
+                    "configured_size": [configured.0, configured.1],
+                    "frame_size": [frame.0, frame.1],
+                    "last_pointer": [pointer.0, pointer.1],
                 });
             }
             obj
@@ -1432,7 +1511,7 @@ impl ViewerApp {
             // Web tile texture (CEF / embedded-Wayland Chrome): size
             // and frame serial, so a harness can tell frames are
             // flowing without a screenshot. (0, 0) / 0 = no frame yet.
-            "web_tile": {"width": self.web_size.0, "height": self.web_size.1, "frame_serial": self.web_frame_serial},
+            "web_tile": {"width": self.web_size.0, "height": self.web_size.1, "frame_serial": self.web_frame_serial, "tile_rect": self.chrome_tile_rect.map(|r| serde_json::json!({"x": r.min.x, "y": r.min.y, "w": r.width(), "h": r.height()})), "pixels_per_point": self.chrome_tile_ppp},
             "fps": fps,
             "audio": {"rate": self.audio_rate, "channels": self.audio_channels},
             "chrome": chrome_json,

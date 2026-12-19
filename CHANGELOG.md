@@ -1,5 +1,16 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## Embedded Wayland Server のクリック座標ズレの修正 (2026-12-19)
+
+- 実機フィードバック (2026-12-19 ~14:18 JST): 前回の修正 (サーバ側全画面化) 後も、実機デスクトップ (Wayland GNOME、1920x1080@60、scale 1.0) で Embedded Wayland Server 経由の Chrome のクリック着地が目立ってずれる。キーボードは前回の修正で問題なし。
+- 原因は 2 つ。 (1) `follow_chrome` (`src/app.rs`) がタイルの画面上の位置 (`ViewportInfo::inner_rect`) を要求してからサイズを決めていたが、Wayland では winit の `inner_position()` が失敗して `inner_rect` が None になるため、`set_size` が一度も送られず、サーフェスが 1280x720 の既定のままだった (タイルが 960x518 でも 1324x764 でも)。egui-winit 0.38 のソースで確認。 (2) 入力変換が Image の Response 矩形を使っていたが、`ui.centered_and_justified` が Response 矩形をタイル全体に引き伸ばす一方、egui 0.38 の `Image::ui` はテクスチャを要求した 16:9 の `size` にアスペクトフィットさせて Response 矩形の中央に描く (`allocate_exact_size` が `align_size_within_rect(calc_size, response_rect)` を返す) ため、実際の描画矩形は Response 矩形より小さく、レターボックス分のズレが出ていた。実測 (修正前、960x518 タイル): ボタン中心へのクリックがサーフェス (217.3, 329.4) に送られ、ページ (200, 330) に対して +17.3 px ずれていた。修正 (1) 後も (211.0, 326.0) で +11.0 px / -4.0 px 残っていた。
+- 修正: (1) Wayland 経路では `inner_rect` を要求せず、タイルのサイズだけで `set_size` を送る (位置は不要。X11 経路は従来通り `inner_rect` を使う)。(2) `web_paint_rect()` (`src/app.rs`) で描画矩形 (テクスチャを `size` にアスペクトフィットさせ Response 矩形の中央に置いたもの) を求め、Wayland への入力転送 (`forward_web_input`) はその矩形を通して変換する。`chrome_tile_rect` (set_size・X11 配置・デバッグ状態用) は Response 矩形のまま。あわせて、500 ms キープアライブによる `set_size` 再送でサイズが変わっていないのに configure を送り直していたのをやめた (サイズ変化時のみ `needs_configure` を立てる。修正前は同じ configure が 500 ms ごとに送られ、3 分で 259 回になっていた)。
+- 診断情報の追加: `TVJP_DEBUG_STATE` の `web_tile` (tile_rect / pixels_per_point) と `chrome.embedded_wayland` (target_size / configured_size / frame_size / last_pointer) に加え、`[wl] web tile geometry` デバッグログで Response 矩形 (img_rect) と描画矩形 (paint_rect)、avail / size / web_size を出す。`[wl] tile->surface set_size` / `[wl] resize target` / `[wl] configure` / `[wl] frame size now` / `[wl] pointer button` のログも追加。
+- 検証: サーバ側の確認として ignored のライブ Chrome プローブテスト `probe_chrome_tile_size_1324x764` を追加 (`src/wayland_embed.rs`、`probe_run` をサイズ引数付きに一般化)。1324x764 の configure でもフレーム 1324x764・クリック 1:1 着地を確認 (PASS)。既存プローブ `probe_chrome_app_mode` / `probe_chrome_start_fullscreen` / `probe_back_forward` も PASS。ネストした weston 上の統合アプリでプローブページを使った end-to-end クリック確認: ボタン中心 (200, 330) に画面クリックするとページ (199, 328) に着地 (誤差 -1, -2 px)、タイル端付近 (900, 450) では (899, 449) に着地 (誤差 -1, -1 px)。`cargo build --workspace --release` 成功 (既定・wayland feature ありの両方)。`cargo test --workspace --release` は既定 59 passed (tvjp) + 2 passed (tv-player)、0 failed。録画 ch27 TS ヘッドレス復号は 424 フレーム (packets=1108、audio 663、NHK携帯G・東京)。DRM 軽量化テスト PASS (72.04 秒)。
+- 未確認: 実機デスクトップでのクリック確認は Kimura の作業。タイルが 1324x764 の実機でも、描画矩形を通した変換のため理論上は同じ精度になるはずだが、実機のウィンドウサイズ・スケールが変わっても正しいことは実機での確認が必要。診断手順: `TVJP_DEBUG_STATE` を指定して起動し (`TVJP_DEBUG_STATE=~/.cache/tvjp/debug-state.json`)、`web_tile.tile_rect` と `chrome.embedded_wayland` (target / configured / frame がタイルと一致すること、last_pointer がクリックしたページ座標に近いこと) を見る。`RUST_LOG=debug` で `[wl] web tile geometry` (img_rect と paint_rect の差がレターボックス量) を確認できる。
+- deb はリビルドしていない。`make install` 完了 (既定・wayland feature ありの両方、channels.toml は保持)。インストール済みバイナリは wayland feature あり (実機は Wayland GNOME のため wayland ビルドを最後に入れた)。
+
+
 ## マウスの戻る・進むボタン対応 (Embedded Wayland Server) (2026-12-19)
 
 - 実機フィードバック (2026-12-19 ~14:18 JST): マウスの戻る・進むボタンが効かない (ブラウザの履歴を戻る・進む操作ができない)。キーボードは前回の修正で問題なし。
