@@ -38,8 +38,10 @@ make install   # ~/.local/bin に入ります (sudo 不要)
 Web チャンネル用の chromedriver も `make install` で入ります
 (`~/.local/lib/tvjp/chromedriver`。コピー元は `~/.local/bin/chromedriver` で、
 見つからない場合は警告だけ出します)。Chrome が新しいメジャーバージョンに
-上がった場合は、合う chromedriver を `~/.local/bin/chromedriver` に
-置いてください (そちらが優先されます)。
+上がって同梱のドライバが合わなくなった場合は、合う chromedriver を
+Chrome for Testing から自動でダウンロードします
+(`~/.cache/selenium/chromedriver/linux64/<バージョン>/chromedriver`)。
+手動で `~/.local/bin/chromedriver` に置いたものが合えば、そちらが優先されます。
 
 インストール後はアプリメニューから「TVJP - Television Viewer for Japanese
 Programs」を選んで起動できます。`~/.local/bin` が PATH に入っていない

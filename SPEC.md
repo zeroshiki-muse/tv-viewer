@@ -674,17 +674,56 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   `~/.local/bin/chromedriver` → `<実行ファイルのディレクトリ>/../lib/tvjp/chromedriver`
   → `/usr/lib/tvjp/chromedriver` → PATH の順で探し、snap のスタブは PATH
   上にあっても使わない (同梱パスにスタブ状のファイルがあっても使わない)。
+  候補はブラウザのメジャーバージョンと照合し、合わないものは使わない
+  (起動時に各候補へ `--version` を実行して確認する。`TVJP_CHROMEDRIVER`
+  で明示されたものも照合の対象で、合わなければ後続の候補へ進む)。
+  どの候補も合わない場合は、Chrome for Testing から合うバージョンを
+  `~/.cache/selenium/chromedriver/linux64/<バージョン>/chromedriver`
+  (Selenium Manager と同じ配置) にダウンロードして使う。同じバージョンが
+  既にキャッシュにあればダウンロードせずに再利用し、ダウンロードした
+  バイナリは `--version` で照合してから使う。ダウンロードに失敗した
+  場合は警告ログを出して、合わなくても最初の候補を最後の手段として使う
+  (その場合はセッション作成時に chromedriver 自身のバージョンエラーが
+  出る)。ブラウザのバージョンが取れない場合は照合せず最初の候補を
+  そのまま使う (従来の動作)。`--diagnostics` は純粋な探索結果だけを
+  出し、ダウンロードはしない。
   Chromium 用には snap のスタブ
   (`/usr/bin/chromedriver`、snap の chromedriver を呼ぶ) が正しい
-  ドライバなので、こちらを優先して使う。
+  ドライバなので、こちらを優先して使う。snap の chromedriver
+  (`/snap/bin/chromium.chromedriver`、Chromium snap 159.0.8154.58) は
+  Google Chrome 用には使えない。メジャーバージョンは Chrome
+  (159.0.8154.107) と一致するが、snap のサンドボックス内からは実 Chrome
+  が見えず、セッション作成が `no chrome binary at
+  /opt/google/chrome/chrome` で失敗する (2026-12-19 に実測)。
+  Chromium snap 自体との組み合わせは、素の curl 経由の headless テスト
+  では `Chrome instance exited` で起動しなかった (直接
+  `chromium --headless --dump-dom` は動作するためテスト方法の問題の
+  可能性が高く、原因は未特定)。アプリはプロファイルを
+  `~/snap/chromium/common/tvjp-chrome` に置くため従来通り動作する
+  (2026-12-18 に確認済み)。deb の Depends は
+  `google-chrome-stable | chromium-browser` (どちらか一方) のため、
+  Google Chrome を使う場合に chromium-browser を追加で入れる必要はない。
   deb パッケージと `make install` は chromedriver を同梱する
   (`/usr/lib/tvjp/chromedriver` / `<prefix>/lib/tvjp/chromedriver`)。
   これがないと、ドライバを `~/.local/bin` に入れたユーザー以外は
   selenium-chrome バックエンドが使えず、Web チャンネルもチャンネル更新も
   動かない (2026-12-19 の問題1)。同梱のドライバは deb ビルド時の
   Chrome と同じメジャーバージョンであること (build-deb.sh が確認する)。
-  Chrome が apt で新しいメジャーに上がった場合は、deb を作り直すか、
-  `~/.local/bin/chromedriver` に合うバージョンを置くこと (ユーザー側が優先される)。
+  Chrome が apt で新しいメジャーに上がった場合も、ダウンロード
+  フォールバックが合うドライバを自動で取ってくるため、deb の作り直しや
+  手動での配置は不要になった (ユーザー側の `~/.local/bin/chromedriver`
+  が合えばそれが最優先で使われる)。
+  なお thirtyfour 0.38 には WebDriver マネージャ (`WebDriver::managed` /
+  `WebDriverManager`、`manager` feature、既定で有効) があり、対応する
+  chromedriver の自動ダウンロード・起動・終了管理ができる。ただし tvjp
+  では使っていない。理由は (a) ダウンロードだけを行う公開 API がなく
+  `launch()` はダウンロード・起動・セッションを一体で行うため、tvjp
+  のプロセスグループ単位の起動・終了管理 (孤児 chromedriver/Chrome の
+  始末) と両立しない、(b) キャッシュ配置が Selenium Manager ではなく
+  `~/.cache/thirtyfour/drivers/...` である、の 2 点。tvjp の
+  ダウンロードは ureq + zip クレートで自前実装している (zip の
+  ダウンロード時は ureq の既定のボディ上限 10MB を 64MB に上げる。
+  chromedriver の zip は約 15MB)。
   (入手例: `curl -sL -o /tmp/cd.zip
   https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chromedriver-linux64.zip
   && unzip -o -q /tmp/cd.zip -d /tmp && cp /tmp/chromedriver-linux64/chromedriver ~/.local/bin/`)

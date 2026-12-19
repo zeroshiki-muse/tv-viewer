@@ -47,6 +47,9 @@
   Chrome は `/opt/google/chrome/chrome`、chromedriver は
   `~/.local/bin/chromedriver`。Chrome がない環境では chromium-browser
   にフォールバックする (Widevine がないため DRM は再生できない)。
+  chromedriver はブラウザとメジャーバージョンを照合し、合う候補がなけれ
+  ば Chrome for Testing から `~/.cache/selenium/chromedriver/linux64/<バージョン>/`
+  に自動ダウンロードする (詳細は SPEC.md)。
 - CEF / Servo は Cargo feature (`cef` / `servo`) で opt-in。既定ビルド
   (`default = []`) には含まれない。`backend = "cef"` / `"servo"` を
   CEF/Servo なしビルドで選ぶとステータス行に無効化メッセージが出る。

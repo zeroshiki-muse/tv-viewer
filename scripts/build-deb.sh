@@ -45,7 +45,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 VERSION="$(grep -m1 '^version' "$REPO/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/')"
 [ -n "$VERSION" ] || { echo "error: cannot read version from Cargo.toml" >&2; exit 1; }
-DEB_VERSION="$VERSION-2"
+DEB_VERSION="$VERSION-3"
 MAINTAINER="zeroshiki-muse <368982255+zeroshiki-muse@users.noreply.github.com>"
 HOMEPAGE="https://github.com/zeroshiki-muse/tvjp"
 
