@@ -1,5 +1,14 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## マウスの戻る・進むボタン対応 (Embedded Wayland Server) (2026-12-19)
+
+- 実機フィードバック (2026-12-19 ~14:18 JST): マウスの戻る・進むボタンが効かない (ブラウザの履歴を戻る・進む操作ができない)。キーボードは前回の修正で問題なし。
+- 原因: `forward_web_input_wayland` (`src/app.rs`) が egui のポインタボタン Primary / Secondary / Middle しか読んでおらず、戻る・進むボタン (egui PointerButton::Extra1 / Extra2) を wl_pointer に送っていなかった。埋め込みサーバ側はボタン値をそのまま `wl_pointer.button` に渡すため、サーバ側の対応漏れはなかった。
+- 経路の確認 (ソースで確認): winit 0.30.13 の Wayland バックエンドが wl_pointer の BTN_BACK (0x116) / BTN_FORWARD (0x115) を MouseButton::Back / Forward に変換し、egui-winit 0.38 がそれを egui PointerButton::Extra1 / Extra2 に変換する。X11 方式では Chrome が別ウィンドウのためボタンは X サーバ経由で直接 Chrome に届き、転送は不要 (X11 側の対応なし)。
+- 修正: `forward_web_input_wayland` で Extra1 / Extra2 の pressed / released を読み、BTN_BACK (0x116) / BTN_FORWARD (0x115) の wl_pointer ボタンイベントとして Chrome に送る。訂正: BTN_FORWARD は 0x115 で、0x117 ではない (0x117 は BTN_TASK。linux/input-event-codes.h で確認)。
+- 検証: ignored のライブ Chrome プローブテスト `probe_back_forward` を追加 (`src/wayland_embed.rs`、ヘルパー `probe_button`)。2 ページ遷移後に BTN_BACK で前のページに、BTN_FORWARD で次のページに戻ることを確認 (PASS)。`cargo build --workspace --release` 成功 (既定・wayland feature ありの両方)。`cargo test --workspace --release` は既定 59 passed (tvjp) + 2 passed (tv-player)、wayland feature あり 62 passed + 2 passed、いずれも 0 failed。録画 ch27 TS ヘッドレス復号は 424 フレーム (packets=1108、audio 663、NHK携帯G・東京)。DRM 軽量化テスト PASS (61.62 秒)。
+- 未確認: 統合アプリでのタイル上の戻る・進むボタンの end-to-end 確認は未実施 (テスト環境に入力注入の手段がないため。サーバ→Chrome 方向はプローブで確認済み、egui→サーバ方向は egui-winit / winit のソース確認と既存ボタンと同じ経路であることによる)。実機デスクトップでの確認が必要。
+- deb はリビルドしていない (別ワーカーが 0.2.0-4 としてリビルド済みのため)。現行 deb は `~/tvjp/deb/tvjp_0.2.0-4_amd64.deb` (+ `~/tvjp/deb/tvjp-debug_0.2.0-4_all.deb`)。インストールは `sudo dpkg -i ~/tvjp/deb/tvjp_0.2.0-4_amd64.deb ~/tvjp/deb/tvjp-debug_0.2.0-4_all.deb`。
 ## 別ユーザーでの実行の再調査とエラーメッセージの改善 (2026-12-19)
 
 - 前回の修正 (chromedriver 同梱、channels.toml 未検出時のエラー表示) の後も、別ユーザーでチャンネルが表示されずチャンネル更新もできないと報告されたため再調査した。原因は deb の未インストールだった: インストールされている tvjp は 0.2.0-1 のままで (`dpkg -l tvjp` で確認)、0.2.0-3 は `deb/` にあるがインストールされていなかった。0.2.0-1 は chromedriver を同梱していないため `/usr/lib/tvjp/chromedriver` が存在せず、別ユーザーでは `chromedriver: null` / `selenium_chrome: false` となりチャンネル更新ができない。`/usr/share/tvjp/channels.toml` は 0.2.0-1 由来で存在し、インストール済みバイナリの `--diagnostics` でも新規ユーザー相当 (HOME を空の一時ディレクトリ) でもシステム既定から 143ch が読めるため、「チャンネルが全く表示されない」点は deb 未インストールだけでは説明できず、別ユーザーが実行したバイナリ (`/usr/bin/tvjp` か `~/.local/bin/tvjp` か) も含めて引き続き調査が必要。なお、調査中に実機の deb が 0.2.0-3 にインストールされた (実機での作業)。インストール後の確認: 新規ユーザー相当で `/usr/bin/tvjp --diagnostics` を実行し、chromedriver が `/usr/lib/tvjp/chromedriver` から解決され `selenium_chrome: true` になることと、channels.toml がシステム既定から読める (9ch / 141ch) ことを確認した。deb 0.2.0-3 の中身は事前に `dpkg-deb --contents` で確認済み (chromedriver は root:root 755、channels.toml は root:root 644 で全ユーザーから読める) で、`dpkg-deb -x` で展開したツリーから新規ユーザー相当で `--diagnostics` を実行して同じ結果になることも確認した。

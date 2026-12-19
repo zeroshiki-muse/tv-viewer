@@ -654,6 +654,22 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   入力: タイル上の egui ポインタイベントを
   wl_pointer (motion / button / axis) に、egui::Key を生の evdev
   キーコードに変換して wl_keyboard に送る。
+  マウスの戻る・進むボタン (2026-12-19 の修正): egui-winit が winit
+  MouseButton::Back / Forward を egui PointerButton::Extra1 /
+  Extra2 に変換し、winit の Wayland バックエンドが wl_pointer の
+  BTN_BACK (0x116) / BTN_FORWARD (0x115) をそれらに変換するため、
+  タイル上の戻る・進むボタンのクリックは Extra1/Extra2 として届く。
+  `forward_web_input_wayland` (`src/app.rs`) がこれを BTN_BACK /
+  BTN_FORWARD の wl_pointer ボタンイベントとして Chrome に送る
+  (左・右・中ボタンと同じ経路。`src/wayland_embed.rs` の
+  `pointer_button` / `apply_input` はボタン値をそのまま
+  `wl_pointer.button` に渡すため、サーバ側の変換は不要)。
+  注意: BTN_FORWARD は 0x115 で、0x117 ではない (0x117 は BTN_TASK。
+  linux/input-event-codes.h)。X11 方式では Chrome が別ウィンドウの
+  ためボタンは X サーバ経由で直接 Chrome に届き、転送は不要。検証:
+  ignored のライブ Chrome プローブテスト `probe_back_forward`
+  (2 ページ遷移後に BTN_BACK で前のページに、BTN_FORWARD で次の
+  ページに戻ることを確認)。
   修飾キー (Shift / Ctrl / Alt) は wl_keyboard.modifiers で送る。
   キーマップは xkbcommon で "us" レイアウトをコンパイルし、memfd
   経由で渡す。ポインタ・キーボード・出力はクライアントごとに管理する

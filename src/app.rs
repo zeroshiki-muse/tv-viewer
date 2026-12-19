@@ -947,9 +947,20 @@ impl ViewerApp {
     /// Forward egui pointer/keyboard input over the web tile to the
     /// embedded Wayland server (Chrome). Tile points are mapped to
     /// surface pixels; buttons are evdev codes (BTN_LEFT 0x110,
-    /// BTN_RIGHT 0x111, BTN_MIDDLE 0x112); keys go through the
+    /// BTN_RIGHT 0x111, BTN_MIDDLE 0x112, BTN_BACK 0x116,
+    /// BTN_FORWARD 0x115 — linux/input-event-codes.h; 0x117 is
+    /// BTN_TASK, not BTN_FORWARD); keys go through the
     /// egui::Key -> evdev table in `crate::wayland_embed`.
     /// (Only compiled with the `wayland` feature.)
+    ///
+    /// Back/Forward: egui-winit maps winit MouseButton::Back /
+    /// Forward to egui PointerButton::Extra1 / Extra2, and winit's
+    /// Wayland backend maps wl_pointer BTN_BACK (0x116) /
+    /// BTN_FORWARD (0x115) to them, so the extra mouse buttons reach
+    /// here as Extra1/Extra2 and are forwarded as BTN_BACK /
+    /// BTN_FORWARD. (X11 needs no forwarding: Chrome is a separate
+    /// window there, so the buttons reach it straight from the X
+    /// server.)
     #[cfg(feature = "wayland")]
     fn forward_web_input_wayland(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let Some(server) = self.chrome.as_ref().and_then(|c| c.embedded_server()) else {
@@ -959,7 +970,22 @@ impl ViewerApp {
         if sw == 0 || sh == 0 {
             return;
         }
-        let (hover_pos, prim_pressed, prim_released, sec_pressed, sec_released, mid_pressed, mid_released, scroll, key_events, modifiers) = ui.input(|i| {
+        let (
+            hover_pos,
+            prim_pressed,
+            prim_released,
+            sec_pressed,
+            sec_released,
+            mid_pressed,
+            mid_released,
+            ext1_pressed,
+            ext1_released,
+            ext2_pressed,
+            ext2_released,
+            scroll,
+            key_events,
+            modifiers,
+        ) = ui.input(|i| {
             let p = &i.pointer;
             (
                 p.hover_pos(),
@@ -969,6 +995,13 @@ impl ViewerApp {
                 p.button_released(egui::PointerButton::Secondary),
                 p.button_pressed(egui::PointerButton::Middle),
                 p.button_released(egui::PointerButton::Middle),
+                // Extra1 = mouse Back, Extra2 = mouse Forward
+                // (egui-winit maps winit MouseButton::Back/Forward
+                // to these).
+                p.button_pressed(egui::PointerButton::Extra1),
+                p.button_released(egui::PointerButton::Extra1),
+                p.button_pressed(egui::PointerButton::Extra2),
+                p.button_released(egui::PointerButton::Extra2),
                 i.smooth_scroll_delta,
                 i.events.clone(),
                 i.modifiers,
@@ -1008,6 +1041,18 @@ impl ViewerApp {
                 }
                 if mid_released {
                     server.pointer_button(0x112, false);
+                }
+                if ext1_pressed {
+                    server.pointer_button(0x116, true);
+                }
+                if ext1_released {
+                    server.pointer_button(0x116, false);
+                }
+                if ext2_pressed {
+                    server.pointer_button(0x115, true);
+                }
+                if ext2_released {
+                    server.pointer_button(0x115, false);
                 }
                 if scroll.x != 0.0 || scroll.y != 0.0 {
                     server.pointer_axis(scroll.x as f64, scroll.y as f64);

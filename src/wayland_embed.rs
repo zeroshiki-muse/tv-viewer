@@ -1622,6 +1622,18 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
 
+    /// Send one press/release of an arbitrary wl_pointer button
+    /// code at the surface center (motion first, so the pointer
+    /// enters the toplevel).
+    async fn probe_button(server: &EmbeddedServer, code: u32) {
+        server.pointer_motion(640.0, 360.0);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        server.pointer_button(code, true);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        server.pointer_button(code, false);
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+
     async fn probe_run(start_fullscreen: bool) {
         let tag = if start_fullscreen { "fullscreen" } else { "app" };
         let server = EmbeddedServer::start().expect("start embedded server");
@@ -1832,6 +1844,139 @@ document.addEventListener('click',function(e){window.clicks.push(['doc',e.client
     #[ignore]
     async fn probe_chrome_start_fullscreen() {
         probe_run(true).await;
+    }
+
+    /// Back/Forward mouse buttons: two local pages, then wl_pointer
+    /// BTN_BACK (0x116) / BTN_FORWARD (0x115) through the embedded
+    /// server must move Chrome's history back and forward. Run:
+    ///   cargo test --release --features wayland probe_back_forward -- \
+    ///     --ignored --nocapture --test-threads=1
+    async fn probe_back_forward_run() {
+        let server = EmbeddedServer::start().expect("start embedded server");
+        server.set_size(1280, 720);
+        let dir = std::env::temp_dir()
+            .join(format!("tvjp-wl-probe-bf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("probe dir");
+        let page1 = dir.join("page1.html");
+        let page2 = dir.join("page2.html");
+        std::fs::write(
+            &page1,
+            "<!doctype html><html><body><h1>PAGE ONE</h1></body></html>",
+        )
+        .expect("write page1");
+        std::fs::write(
+            &page2,
+            "<!doctype html><html><body><h1>PAGE TWO</h1></body></html>",
+        )
+        .expect("write page2");
+        let url1 = format!("file://{}", page1.display());
+        let url2 = format!("file://{}", page2.display());
+
+        let chromedriver = crate::chrome::chromedriver_binary()
+            .expect("chromedriver not found");
+        let chrome_bin = crate::chrome::chrome_binary().expect("chrome not found");
+        let port = probe_free_port();
+        let cd_err =
+            std::fs::File::create(dir.join("chromedriver.log")).expect("cd log");
+        let mut child = std::process::Command::new(&chromedriver)
+            .arg(format!("--port={port}"))
+            .env("WAYLAND_DISPLAY", server.socket_name())
+            .env("XDG_RUNTIME_DIR", EmbeddedServer::runtime_dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(cd_err))
+            .spawn()
+            .expect("spawn chromedriver");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
+                break;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("chromedriver did not listen in 15 s");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let profile = dir.join("profile");
+        let mut caps = thirtyfour::DesiredCapabilities::chrome();
+        {
+            use thirtyfour::common::capabilities::chromium::ChromiumLikeCapabilities;
+            caps.set_binary(&chrome_bin).expect("set_binary");
+            caps.add_arg(&format!("--user-data-dir={}", profile.display()))
+                .expect("arg");
+            caps.add_arg(&format!("--app={url1}")).expect("arg");
+            caps.add_arg("--ozone-platform=wayland").expect("arg");
+            caps.add_arg("--window-size=1280,720").expect("arg");
+            caps.add_arg("--no-first-run").expect("arg");
+            caps.add_arg("--password-store=basic").expect("arg");
+            caps.add_arg("--disable-blink-features=AutomationControlled")
+                .expect("arg");
+            caps.add_exclude_switch("enable-automation").expect("arg");
+        }
+        let driver = tokio::time::timeout(
+            Duration::from_secs(60),
+            thirtyfour::WebDriver::new(&format!("http://127.0.0.1:{port}"), caps),
+        )
+        .await
+        .expect("webdriver new timeout")
+        .expect("webdriver new failed");
+        let mut failures: Vec<String> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.toplevel_mapped() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        eprintln!("PROBE [bf] toplevel_mapped={}", server.toplevel_mapped());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        let cur_url = || {
+            let d = &driver;
+            async move {
+                d.current_url()
+                    .await
+                    .map(|u| u.to_string())
+                    .unwrap_or_default()
+            }
+        };
+        let u0 = cur_url().await;
+        eprintln!("PROBE [bf] initial url={u0} (want {url1})");
+        if u0 != url1 {
+            failures.push(format!("initial url {u0}, want {url1}"));
+        }
+        driver.goto(&url2).await.expect("goto page2");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let u1 = cur_url().await;
+        eprintln!("PROBE [bf] after goto page2 url={u1} (want {url2})");
+        if u1 != url2 {
+            failures.push(format!("after goto url {u1}, want {url2}"));
+        }
+        // BTN_BACK (0x116) must go back to page1.
+        probe_button(&server, 0x116).await;
+        let u2 = cur_url().await;
+        eprintln!("PROBE [bf] after BTN_BACK url={u2} (want {url1})");
+        if u2 != url1 {
+            failures.push(format!("after BTN_BACK url {u2}, want {url1}"));
+        }
+        // BTN_FORWARD (0x115) must go forward to page2.
+        probe_button(&server, 0x115).await;
+        let u3 = cur_url().await;
+        eprintln!("PROBE [bf] after BTN_FORWARD url={u3} (want {url2})");
+        if u3 != url2 {
+            failures.push(format!("after BTN_FORWARD url {u3}, want {url2}"));
+        }
+
+        let _ = driver.quit().await;
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(failures.is_empty(), "probe failures: {failures:?}");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn probe_back_forward() {
+        probe_back_forward_run().await;
     }
 
     /// What keymap does the server actually send, and what keysym
