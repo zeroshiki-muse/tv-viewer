@@ -164,6 +164,16 @@ impl EmbeddedServer {
         &self.socket_name
     }
 
+    /// Full socket path (`$XDG_RUNTIME_DIR/tvjp-wayland-<pid>`).
+    pub fn socket_path(&self) -> std::path::PathBuf {
+        Self::runtime_dir().join(self.socket_name())
+    }
+
+    /// Serial of the latest published frame (0 = no frame yet).
+    pub fn frame_serial(&self) -> u64 {
+        self.shared.lock().unwrap().serial
+    }
+
     /// Latest frame newer than `last_serial`, if any.
     pub fn latest_frame(&self, last_serial: u64) -> Option<(u32, u32, Vec<u8>, u64)> {
         let s = self.shared.lock().unwrap();

@@ -99,6 +99,7 @@ fn main() -> Result<()> {
     let mut audio_delay_arg: Option<i64> = None;
     let mut web_arg: Option<String> = None;
     let mut diagnostics = false;
+    let mut wayland_status = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -184,6 +185,9 @@ fn main() -> Result<()> {
             "--diagnostics" => {
                 diagnostics = true;
             }
+            "--wayland-status" => {
+                wayland_status = true;
+            }
             "--help" | "-h" => {
                 print_help();
                 return Ok(());
@@ -199,6 +203,9 @@ fn main() -> Result<()> {
 
     if diagnostics {
         return diagnostics::run_diagnostics(channels_arg.as_deref());
+    }
+    if wayland_status {
+        return diagnostics::run_wayland_status();
     }
     if let Some(path) = play_file {
         return play_file_test(&path, png_out.as_deref(), hwaccel_arg.unwrap_or_default());
@@ -459,6 +466,8 @@ fn print_help() {
          \n\
          \x20 tvjp --diagnostics   print a JSON report of the resolved environment and exit\n\
          \x20   (browser, chromedriver, player library, profile, channels; see SPEC.md)\n\
+         \x20 tvjp --wayland-status  print Wayland + live embedded-server state as JSON and exit\n\
+         \x20   (static session info + the GUI debug-state file, if the GUI runs with TVJP_DEBUG_STATE=1)\n\
          \x20   Set TVJP_DEBUG_STATE=1 for a live state file (~/.cache/tvjp/debug-state.json)"
     );
 }

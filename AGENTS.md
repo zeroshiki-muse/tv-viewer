@@ -111,11 +111,13 @@
   だけ大きく出る (二重計算) ため、クリック計算には使わないこと。
   フレームオフセットは `calibrate` が `_NET_FRAME_EXTENTS` から動的に
   測る (環境固有のためハードコードしない)。上書きは `TVJP_GUI_OFFSET="X,Y"`。
-- `tvjp --diagnostics`: 解決されたパス・バックエンド・チャンネル数・
-  ビルド情報を JSON で出して終了 (GUI もチューナーも触らない)。
+- `tvjp --diagnostics`: 解決されたパス・バックエンド・チャンネル数・ビルド情報を JSON で出して終了 (GUI もチューナーも触らない)。`wayland` セクション (feature、WAYLAND_DISPLAY、XDG_SESSION_TYPE、XDG_RUNTIME_DIR、runtime_dir、embedded_server_would_run) も含む。既存フィールドは変更しない (追加のみ)。
 - `TVJP_DEBUG_STATE=1` で、GUI が現在の状態 (選択チャンネル、再生状態、
   fps、ドライバ状態) を `~/.cache/tvjp/debug-state.json` に約 2 秒ごとに
   書き出す。ハーネスはスクリーンショットなしで状態を読める。
+  `chrome.embedded_wayland` にはソケット名・ソケットパス・クライアント数・
+  toplevel マップ有無・各サイズ・フレームシリアル・最終ポインタが入る。
+- `tvjp --wayland-status` / `scripts/gui-debug.sh wayland`: 静的な `wayland` セクション + 実行中の GUI のデバッグ状態ファイルから読んだライブ状態 (`live`) を JSON で出す (GUI もサーバも起動しない。終了コードは常に 0)。ハーネス版は外側セッションの WAYLAND_DISPLAY / ソケット一覧と状態ファイル要約も出す。`status` にも Wayland 要約が出る。`dump` には `wayland-status.json` が追加される。
 - 終了は状態ファイルの PID 指定でのみ行う。`pkill -f` は使わない
   (自分の SSH コマンド行にマッチしてセッションを殺す)。
 
@@ -126,7 +128,7 @@
 - SSH は tty セッションのため、GUI 作業には実セッションの `WAYLAND_DISPLAY` と `XDG_RUNTIME_DIR`（例: `/run/user/<uid>/wayland-0`）を指定する（`loginctl` で確認すること）。
 - 実セッションでのテストは短時間・最小限にし、終了後はテストプロセスを確実に終了させること。他のユーザーのウィンドウや設定に触れないこと。
 - マルチディスプレイでの透明化は 2026-12-19 に調査したが原因特定できず、再現もしなかった（実機は単一ディスプレイ）。コードに透明化する設定はない。
-- 診断：`tvjp --diagnostics` に `wayland` / `embedded_wayland` を表示。`TVJP_DEBUG_STATE` には `chrome.embedded_wayland` と `web_tile` が追加される。
+- 診断：`tvjp --diagnostics` に `wayland` / `embedded_wayland` を表示。`TVJP_DEBUG_STATE` には `chrome.embedded_wayland` と `web_tile` が追加される。ライブの内蔵サーバ状態は `tvjp --wayland-status` (GUI が `TVJP_DEBUG_STATE=1` で動いているときのデバッグ状態ファイルを読み返す。GUI もサーバも起動しない) と `scripts/gui-debug.sh wayland` (外側セッションの WAYLAND_DISPLAY / ソケット一覧 + `--wayland-status` + 状態ファイル要約) で見る。Xvfb 下では Wayland セッションが無いため embedded_wayland は無しになるのが期待結果 (X11 経路)。Wayland 経路のライブ確認はネストした weston か実機デスクトップで行う。
 
 ## やってはいけないこと
 

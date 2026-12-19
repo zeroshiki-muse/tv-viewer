@@ -661,11 +661,29 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   `needs_configure` を立てる)。
   診断: `TVJP_DEBUG_STATE` の `web_tile` (tile_rect /
   pixels_per_point) と `chrome.embedded_wayland` (target_size /
-  configured_size / frame_size / last_pointer) に加え、`[wl] web tile
-  geometry` デバッグログで Response 矩形 (img_rect) と描画矩形
+  configured_size / frame_size / frame_serial / socket_path /
+  last_pointer) に加え、`[wl] web tile geometry` デバッグログで Response 矩形 (img_rect) と描画矩形
   (paint_rect)、avail / size / web_size を出す。`[wl] tile->surface
   set_size` / `[wl] resize target` / `[wl] configure` / `[wl] frame size
   now` / `[wl] pointer button` のログも追加。
+  2026-12-19 の追加 (項目1: Wayland デバッグ情報):
+  `tvjp --diagnostics` にトップレベルの `wayland` セクションを追加
+  (feature、WAYLAND_DISPLAY、XDG_SESSION_TYPE、XDG_RUNTIME_DIR、
+  ソケットが置かれる runtime_dir、embedded_server_would_run。
+  既存フィールドは変更せず追加のみ。`--diagnostics` はサーバを
+  起動しないためライブ状態は含まない)。
+  ライブ状態を見る専用方法として `tvjp --wayland-status` を追加
+  (静的な `wayland` セクション + デバッグ状態ファイルから読んだ
+  `live`: debug_state_file、found、gui_running、embedded_wayland、
+  web_tile。ファイルが無ければ reason を出す。終了コードは常に 0)。
+  ハーネスには `gui-debug.sh wayland` を追加 (外側セッションの
+  WAYLAND_DISPLAY / XDG_SESSION_TYPE / XDG_RUNTIME_DIR、ランタイム
+  ディレクトリ内の `tvjp-wayland-*` ソケット一覧、
+  `tvjp --wayland-status`、デバッグ状態ファイルの要約)。
+  `status` にも Wayland 要約を出し、`dump` には
+  `wayland-status.json` を追加する。Xvfb 下では Wayland セッション
+  が無いため embedded_wayland は無しになるのが期待結果 (X11 経路)。
+  Wayland 経路のライブ確認はネストした weston か実機デスクトップで行う。
   検証: ignored のライブ Chrome プローブテスト
   `probe_chrome_tile_size_1324x764` を追加 (`probe_run` をサイズ引数付きに
   一般化)。1324x764 の configure でもフレーム 1324x764・クリック 1:1 着地
@@ -716,8 +734,9 @@ Servo バックエンドは、コードは残してあるが既定のビルド�
   (`--no-default-features` で外せる。CEF / Servo は引き続きオプトイン)。
   feature なしのビルドでは Wayland 環境でも X11 方式のまま (連動しない)。再生そのものは WebDriver の drive_player が
   行う (X11 方式と同じ)。サーバの起動失敗時は X11 方式にフォール
-  バックする (警告ログを出す)。`tvjp --diagnostics` に `wayland` /
-  `embedded_wayland` を追加。
+  バックする (警告ログを出す)。`tvjp --diagnostics` にはトップレベル
+  の `wayland` セクションと `backends.embedded_wayland` がある
+  (詳細は「デバッグの仕組み」の節)。
   サブサーフェスは wl_subsurface.set_position を追跡し、親フレームへ
   のブリット位置に使う (位置を無視するとポップアップ類が (0,0) に
   出る)。`TVJP_DEBUG_STATE` の `chrome` に `embedded_wayland`
@@ -1042,7 +1061,15 @@ shots/、logs/、dumps/)。コマンド:
   ショット座標そのまま (ルート座標)。`--window` はクライアント領域
   相対座標で、測定したフレームオフセットを自動で加算する。
 - `status`: プロセス一覧 (state の PID + `pgrep -x` の件数)、/tmp 使用率、
-  測定したオフセット値、デバッグ状態ファイルの要約、tvjp ログの末尾。
+  測定したオフセット値、デバッグ状態ファイルの要約、Wayland 要約
+  (`chrome.embedded_wayland` + `web_tile` のフレームシリアル)、tvjp ログの末尾。
+- `wayland`: Wayland セッションと内蔵サーバの状態表示 (外側の
+  WAYLAND_DISPLAY / XDG_SESSION_TYPE / XDG_RUNTIME_DIR、ランタイム
+  ディレクトリ内の `tvjp-wayland-*` ソケット一覧、
+  `tvjp --wayland-status` の出力、デバッグ状態ファイルの要約)。
+  Xvfb 下では Wayland セッションが無く embedded_wayland は無しになる
+  (期待結果。X11 経路の確認)。Wayland 経路のライブ確認はネストした
+  weston か実機デスクトップで行う。
 - `stop`: state ファイルの PID 指定でのみ終了する (`pkill -f` は絶対に
   使わない。パターンが自分の SSH コマンド行にマッチしてセッションを
   殺すため)。tvjp は SIGTERM で正常終了させ (Drop が Chrome を殺す)、
@@ -1052,7 +1079,8 @@ shots/、logs/、dumps/)。コマンド:
   はスポーツジャンルのラジオボタンをクリックし、デバッグ状態ファイルの
   `genre_filter` がスポーツになることを確認してから総合に戻す。
 - `dump [名前]`: スクリーンショット + tvjp ログ末尾 + プロセス一覧 +
-  /tmp 使用率 + `tvjp --diagnostics` 出力 + デバッグ状態ファイルを
+  /tmp 使用率 + `tvjp --diagnostics` 出力 + `tvjp --wayland-status`
+  出力 + デバッグ状態ファイルを
   タイムスタンプ付きディレクトリ (dumps/<日時>[-名前]/) にまとめる。
   失敗時の自動収集用。
 
@@ -1109,7 +1137,13 @@ Xvfb 下で「クリックが約 22px 下にずれる」とされていた件の
     "cache_dir": "/home/<user>/.cache/tvjp", "debug_state": null
   },
   "backends": {"selenium_chrome": true, "ffmpeg_player_lib": true,
-               "rx1seg": true, "cef": false, "servo": false},
+               "rx1seg": true, "cef": false, "servo": false,
+               "wayland": true, "embedded_wayland": false},
+  "wayland": {"feature": true, "wayland_display": null,
+              "xdg_session_type": null, "xdg_runtime_dir": "/run/user/1000",
+              "runtime_dir": "/run/user/1000",
+              "embedded_server_would_run": false,
+              "note": "diagnostics never starts the embedded server; live state: tvjp --wayland-status (GUI with TVJP_DEBUG_STATE=1)"},
   "channels": {"found": true, "total_1seg": 9, "total_web": 143,
                "by_genre_1seg": {"総合": 9}, "by_genre_web": {"スポーツ": 14},
                "settings": {"hwaccel": "none", "audio_mode": "stereo",
@@ -1127,8 +1161,58 @@ Xvfb 下で「クリックが約 22px 下にずれる」とされていた件の
 旧 tv-viewer パスへのフォールバックを含む実際の解決結果。
 `--channels <パス>` で channels.toml の場所を指定できる (存在しない
 パスは無視され、通常の探索順にフォールバックする)。
-実装は `src/diagnostics.rs`。テストは同ファイル内
-(`report_has_required_keys` ほか)。
+`wayland` セクションは 2026-12-19 の追加 (項目1)。`feature` は
+`wayland` feature のコンパイル有無、`wayland_display` /
+`xdg_session_type` / `xdg_runtime_dir` はそのままの環境変数
+(未設定は null)、`runtime_dir` は内蔵サーバのソケットが置かれる
+ディレクトリ (`EmbeddedServer::runtime_dir()`。feature なしでは
+null)、`embedded_server_would_run` は `WAYLAND_DISPLAY` の有無と
+feature から決まる起動判定 (`chrome::use_embedded_wayland()`)。
+`--diagnostics` はサーバを起動しないため、ライブ状態は含まない
+(ライブ状態は下の `--wayland-status`)。`backends` の
+`embedded_wayland` (同じ起動判定) と `build.features.wayland` は
+従来通り。実装は `src/diagnostics.rs`。テストは同ファイル内
+(`report_has_required_keys` ほか、`wayland_section_is_present_and_additive`)。
+
+### tvjp --wayland-status
+
+`tvjp --wayland-status` は、静的な `wayland` セクション (上記と
+同じ) に、実行中の GUI のデバッグ状態ファイルから読んだライブ状態
+(`live`) を付けた JSON を標準出力に出して終了する。GUI もサーバも
+起動せず、何も書き込まない。終了コードは常に 0 で、ライブ状態の
+有無は JSON で分かる。出力例 (GUI が動いていない場合):
+
+```json
+{
+  "tool": "tvjp",
+  "wayland": {"feature": true, "wayland_display": null,
+              "xdg_session_type": null,
+              "xdg_runtime_dir": "/run/user/1000",
+              "runtime_dir": "/run/user/1000",
+              "embedded_server_would_run": false,
+              "note": "diagnostics never starts the embedded server; live state: tvjp --wayland-status (GUI with TVJP_DEBUG_STATE=1)"},
+  "live": {"debug_state_file": "/home/<user>/.cache/tvjp/debug-state.json",
+           "found": false, "gui_running": false,
+           "embedded_wayland": null, "web_tile": null,
+           "reason": "no debug-state file; run the GUI with TVJP_DEBUG_STATE=1"}
+}
+```
+
+`live` の読み方: `debug_state_file` は読んだファイル
+(`TVJP_DEBUG_STATE` がパス指定ならそれ、未設定なら既定パス。
+GUI 側の環境変数を見るのではなく、このコマンドの環境で決まる)。
+`found` はファイルの有無、`gui_running` はファイル内の `pid` が
+生きているか (`/proc/<pid>` の有無。ファイルが残ったまま GUI が
+死んだ stale な場合に false になる)。`embedded_wayland` は
+ファイルの `chrome.embedded_wayland` そのもの (ソケット名・
+ソケットパス・クライアント数・toplevel マップ有無・各サイズ・
+フレームシリアル・最終ポインタ)、`web_tile` はタイルのサイズと
+フレームシリアル (フレームが流れているかの確認用)。
+`embedded_wayland` が無い場合は `reason` が付く (X11 セッションか
+feature なしでサーバが無い場合)。実装は `src/diagnostics.rs`
+(`wayland_status_json` / `run_wayland_status`)。テストは同ファイル内
+(`wayland_status_reports_missing_state_file`、
+`wayland_status_reads_embedded_server_from_state_file`)。
 
 ### ライブ状態ファイル TVJP_DEBUG_STATE
 
@@ -1145,9 +1229,11 @@ Web チャンネル (id・name)、locked (受信ロック)、video (幅・高さ
 ストリーム fps・デコーダ)、service (id・name・番組タイトル)、frames
 (表示・破棄)、fps (表示フレーム数から実測)、audio (レート・
 チャンネル数)、chrome (active・running・current_url・last_error・
-window)、backends (cef・chrome・servo・player_lib・rx1seg)、
+window、Wayland 時は `embedded_wayland`: ソケット名・ソケットパス・
+接続クライアント数・toplevel マップ有無・target / configured /
+frame サイズ・フレームシリアル・最終ポインタ)、backends (cef・chrome・servo・player_lib・rx1seg)、
 config_path。ハーネスはこのファイルを `status` / `calibrate --verify`
-で読み、スクリーンショットなしで状態を確認する。
+/ `wayland` で読み、スクリーンショットなしで状態を確認する。
 
 ## ライセンス
 

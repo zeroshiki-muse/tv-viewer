@@ -1,5 +1,14 @@
 # CHANGELOG — TVJP 開発の経緯
 
+## デバッグコマンドへの Wayland 関連情報の追加 (2026-12-19、項目1)
+
+- デバッグ機構に Wayland 関連の情報を追加した (2026-12-19 の指示の項目1)。`tvjp --diagnostics` にトップレベルの `wayland` セクションを追加 (feature、WAYLAND_DISPLAY、XDG_SESSION_TYPE、XDG_RUNTIME_DIR、ソケットが置かれる runtime_dir、embedded_server_would_run。既存フィールドは変更せず追加のみ。`--diagnostics` はサーバを起動しないためライブ状態は含まない)。
+- ライブ状態を見る専用方法として `tvjp --wayland-status` を追加 (静的な `wayland` セクション + 実行中の GUI のデバッグ状態ファイルから読んだ `live`: debug_state_file、found、gui_running、embedded_wayland、web_tile。ファイルが無ければ reason を出す。GUI もサーバも起動せず、終了コードは常に 0)。
+- デバッグ状態ファイルの `chrome.embedded_wayland` に `socket_path` (フルパス) と `frame_serial` (最新フレームのシリアル。フレームが流れているかの確認用) を追加。
+- ハーネスに `scripts/gui-debug.sh wayland` を追加 (外側セッションの WAYLAND_DISPLAY / XDG_SESSION_TYPE / XDG_RUNTIME_DIR、ランタイムディレクトリ内の `tvjp-wayland-*` ソケット一覧、`tvjp --wayland-status`、デバッグ状態ファイルの要約)。`status` にも Wayland 要約を出し、`dump` には `wayland-status.json` を追加した。
+- Xvfb 下では Wayland セッションが無いため embedded_wayland は無しになるのが期待結果 (X11 経路)。Wayland 経路のライブ確認はネストした weston か実機デスクトップで行う (未実施)。
+- 検証: `cargo build --workspace --release` 成功。`cargo test --workspace --release` は 65 passed (tvjp) + 2 passed (tv-player)、0 failed。録画 ch27 TS ヘッドレス復号は 424 フレーム。DRM 軽量化テスト PASS (66.88 秒)。Xvfb 下の GUI テストは各サービス 1 チャンネルずつ確認。
+
 ## 0.6.0 として GitHub リリース (2026-12-19)
 
 - tvjp 0.6.0 の GitHub リリース。deb（`tvjp_0.6.0-1_amd64.deb`、`tvjp-debug_0.6.0-1_all.deb`）を GitHub リリースに添付した。PPA は未定。

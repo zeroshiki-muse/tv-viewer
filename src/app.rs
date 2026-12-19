@@ -1469,11 +1469,13 @@ impl ViewerApp {
                 let (target, configured, frame, pointer) = server.surface_info();
                 obj["embedded_wayland"] = serde_json::json!({
                     "socket": server.socket_name(),
+                    "socket_path": server.socket_path().to_string_lossy().into_owned(),
                     "clients": server.clients(),
                     "toplevel_mapped": server.toplevel_mapped(),
                     "target_size": [target.0, target.1],
                     "configured_size": [configured.0, configured.1],
                     "frame_size": [frame.0, frame.1],
+                    "frame_serial": server.frame_serial(),
                     "last_pointer": [pointer.0, pointer.1],
                 });
             }

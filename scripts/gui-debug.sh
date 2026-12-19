@@ -13,6 +13,7 @@
 #                                                 click; --root = screenshot coords (default),
 #                                                 --window = client-area coords (frame offset applied)
 #   scripts/gui-debug.sh status                  processes, /tmp usage, offsets, log tail, debug state
+#   scripts/gui-debug.sh wayland                 Wayland session + embedded-server status (debug-state file + tvjp --wayland-status)
 #   scripts/gui-debug.sh stop                    stop only the PIDs this harness started (never pkill -f)
 #   scripts/gui-debug.sh calibrate [--verify]    measure the frame offset; --verify clicks the スポーツ genre
 #                                                 radio and checks the debug-state file
@@ -301,6 +302,32 @@ cmd_click() {
     echo "clicked root ($rx,$ry)"
 }
 
+# Wayland / embedded-server summary from the debug-state file
+# (chrome.embedded_wayland + web_tile). Under Xvfb there is no
+# Wayland session, so this prints "(none ...)": that is the expected
+# negative result there; on a Wayland desktop it shows the live
+# server state (socket, clients, toplevel, sizes, frame serial).
+wayland_summary() {
+    local ds="$HOME/.cache/tvjp/debug-state.json"
+    if [ -f "$ds" ]; then
+        TVJP_DS="$ds" python3 - <<'PYEOF' 2>/dev/null || tail -c 300 "$ds"
+import json, os
+d = json.load(open(os.environ["TVJP_DS"]))
+ew = (d.get("chrome") or {}).get("embedded_wayland")
+wt = d.get("web_tile") or {}
+if ew:
+    print("embedded_wayland: socket=%s clients=%s toplevel_mapped=%s" % (ew.get("socket"), ew.get("clients"), ew.get("toplevel_mapped")))
+    print("  target=%s configured=%s frame=%s last_pointer=%s frame_serial=%s" % (ew.get("target_size"), ew.get("configured_size"), ew.get("frame_size"), ew.get("last_pointer"), ew.get("frame_serial")))
+    print("  socket_path=%s" % ew.get("socket_path"))
+    print("  web_tile: %sx%s frame_serial=%s" % (wt.get("width"), wt.get("height"), wt.get("frame_serial")))
+else:
+    print("embedded_wayland: (none — X11 session, or wayland feature off)")
+PYEOF
+    else
+        echo "(no debug-state file; run with TVJP_DEBUG_STATE=1)"
+    fi
+}
+
 cmd_status() {
     local disp
     disp="$(display)"
@@ -330,10 +357,33 @@ cmd_status() {
     else
         echo "(no debug-state file; run with TVJP_DEBUG_STATE=1)"
     fi
+    echo "--- wayland ---"
+    wayland_summary
     echo "--- tvjp log tail ---"
     local logf
     logf="$(state_get TVJP_LOG)"
     if [ -n "$logf" ] && [ -f "$logf" ]; then tail -15 "$logf"; else echo "(no log recorded)"; fi
+}
+
+cmd_wayland() {
+    echo "--- Wayland session ---"
+    echo "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} (outer session; the embedded server uses its own socket)"
+    echo "XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-<unset>}"
+    echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-<unset>}"
+    echo "DISPLAY=${DISPLAY:-<unset>}"
+    local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    echo "--- embedded-server sockets in $rt ---"
+    ls -l "$rt"/tvjp-wayland-* 2>/dev/null || echo "(none)"
+    echo "--- tvjp --wayland-status ---"
+    local bin
+    bin="${TVJP_BIN:-$(command -v tvjp || echo "$HOME/.local/bin/tvjp")}"
+    if [ -x "$bin" ]; then
+        "$bin" --wayland-status || echo "(tvjp --wayland-status failed)"
+    else
+        echo "(tvjp binary not found: $bin; set TVJP_BIN)"
+    fi
+    echo "--- live state (debug-state file) ---"
+    wayland_summary
 }
 
 cmd_stop() {
@@ -423,6 +473,7 @@ cmd_dump() {
     bin="${TVJP_BIN:-$(command -v tvjp || echo "$HOME/.local/bin/tvjp")}"
     if [ -x "$bin" ]; then
         "$bin" --diagnostics > "$dumpdir/diagnostics.json" 2>"$dumpdir/diagnostics.err" || true
+        "$bin" --wayland-status > "$dumpdir/wayland-status.json" 2>"$dumpdir/wayland-status.err" || true
     fi
     local ds="$HOME/.cache/tvjp/debug-state.json"
     [ -f "$ds" ] && cp "$ds" "$dumpdir/debug-state.json"
@@ -437,15 +488,16 @@ case "$cmd" in
     shot) shift; cmd_shot "$@" ;;
     click) shift; cmd_click "$@" ;;
     status) cmd_status ;;
+    wayland) cmd_wayland ;;
     stop) cmd_stop ;;
     calibrate) shift; cmd_calibrate "$@" ;;
     dump) shift; cmd_dump "$@" ;;
     help|--help|-h)
-        sed -n '2,20p' "$0"
+        sed -n '2,21p' "$0"
         ;;
     *)
         echo "unknown command: $cmd" >&2
-        echo "usage: $0 {start|run|shot|click|status|stop|calibrate|dump|help}" >&2
+        echo "usage: $0 {start|run|shot|click|status|wayland|stop|calibrate|dump|help}" >&2
         exit 2
         ;;
 esac

@@ -121,6 +121,38 @@ fn channels(channels_arg: Option<&str>) -> Value {
     })
 }
 
+/// Wayland session + embedded-server static state (additive; the
+/// live server state exists only while the GUI runs — see
+/// `wayland_status_json`). `--diagnostics` never starts the server.
+/// `runtime_dir` is where the server socket would live
+/// (`$XDG_RUNTIME_DIR/tvjp-wayland-<pid>`); None when the `wayland`
+/// feature is off.
+#[cfg(feature = "wayland")]
+fn embedded_runtime_dir() -> Option<String> {
+    Some(
+        crate::wayland_embed::EmbeddedServer::runtime_dir()
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[cfg(not(feature = "wayland"))]
+fn embedded_runtime_dir() -> Option<String> {
+    None
+}
+
+fn wayland() -> Value {
+    json!({
+        "feature": cfg!(feature = "wayland"),
+        "wayland_display": std::env::var("WAYLAND_DISPLAY").ok(),
+        "xdg_session_type": std::env::var("XDG_SESSION_TYPE").ok(),
+        "xdg_runtime_dir": std::env::var("XDG_RUNTIME_DIR").ok(),
+        "runtime_dir": embedded_runtime_dir(),
+        "embedded_server_would_run": chrome::use_embedded_wayland(),
+        "note": "diagnostics never starts the embedded server; live state: tvjp --wayland-status (GUI with TVJP_DEBUG_STATE=1)",
+    })
+}
+
 /// The full diagnostics report as a JSON value.
 pub fn diagnostics_json(channels_arg: Option<&str>) -> Value {
     let channels_path = Config::find_config(channels_arg);
@@ -129,6 +161,7 @@ pub fn diagnostics_json(channels_arg: Option<&str>) -> Value {
     out.insert("build".to_string(), build_info());
     out.insert("paths".to_string(), paths(channels_path.as_ref()));
     out.insert("backends".to_string(), backends());
+    out.insert("wayland".to_string(), wayland());
     out.insert("channels".to_string(), channels(channels_arg));
     out.insert(
         "environment".to_string(),
@@ -147,6 +180,79 @@ pub fn diagnostics_json(channels_arg: Option<&str>) -> Value {
 pub fn run_diagnostics(channels_arg: Option<&str>) -> Result<()> {
     let report = diagnostics_json(channels_arg);
     let text = serde_json::to_string_pretty(&report).context("cannot serialize diagnostics")?;
+    println!("{text}");
+    Ok(())
+}
+
+/// `tvjp --wayland-status`: the static Wayland section plus the
+/// live embedded-server state read back from the GUI's debug-state
+/// file (written only while the GUI runs with TVJP_DEBUG_STATE=1).
+/// Never starts the GUI or the server. The exit code is always 0;
+/// the JSON says whether live state was found (and why not).
+pub fn wayland_status_json() -> Value {
+    // The running GUI may have been started with TVJP_DEBUG_STATE=1
+    // in its own environment, so fall back to the default path when
+    // this process has the variable unset.
+    let state_path = debug_state_path().unwrap_or_else(|| cache_dir().join("debug-state.json"));
+    let mut live = Map::new();
+    live.insert(
+        "debug_state_file".to_string(),
+        json!(state_path.to_string_lossy()),
+    );
+    let file: Option<Value> = std::fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    match file {
+        Some(state) => {
+            live.insert("found".to_string(), json!(true));
+            // Stale file (GUI exited without cleanup) vs live GUI.
+            let gui_running = state
+                .get("pid")
+                .and_then(|v| v.as_u64())
+                .map(|p| std::path::Path::new(&format!("/proc/{p}")).exists())
+                .unwrap_or(false);
+            live.insert("gui_running".to_string(), json!(gui_running));
+            live.insert(
+                "embedded_wayland".to_string(),
+                state
+                    .pointer("/chrome/embedded_wayland")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            live.insert(
+                "web_tile".to_string(),
+                state.get("web_tile").cloned().unwrap_or(Value::Null),
+            );
+            if state.pointer("/chrome/embedded_wayland").is_none() {
+                live.insert(
+                    "reason".to_string(),
+                    json!("GUI is running but has no embedded Wayland server (X11 session, or wayland feature off)"),
+                );
+            }
+        }
+        None => {
+            live.insert("found".to_string(), json!(false));
+            live.insert("gui_running".to_string(), json!(false));
+            live.insert("embedded_wayland".to_string(), Value::Null);
+            live.insert("web_tile".to_string(), Value::Null);
+            live.insert(
+                "reason".to_string(),
+                json!("no debug-state file; run the GUI with TVJP_DEBUG_STATE=1"),
+            );
+        }
+    }
+    let mut out = Map::new();
+    out.insert("tool".to_string(), json!("tvjp"));
+    out.insert("wayland".to_string(), wayland());
+    out.insert("live".to_string(), Value::Object(live));
+    Value::Object(out)
+}
+
+/// Print the Wayland status report to stdout (the
+/// `--wayland-status` entry point).
+pub fn run_wayland_status() -> Result<()> {
+    let report = wayland_status_json();
+    let text = serde_json::to_string_pretty(&report).context("cannot serialize wayland status")?;
     println!("{text}");
     Ok(())
 }
@@ -232,6 +338,86 @@ mod tests {
         assert_eq!(report["channels"]["found"], true, "{report}");
         assert!(report["channels"]["error"].is_string(), "{report}");
         let _ = std::fs::remove_file(&bad);
+    }
+
+    #[test]
+    fn wayland_section_is_present_and_additive() {
+        let report = diagnostics_json(None);
+        // Existing fields are untouched.
+        assert_eq!(report["tool"], "tvjp");
+        assert!(report["backends"]["embedded_wayland"].is_boolean(), "{report}");
+        // New top-level section.
+        let wl = &report["wayland"];
+        assert_eq!(wl["feature"], cfg!(feature = "wayland"), "{report}");
+        assert!(wl["wayland_display"].is_string() || wl["wayland_display"].is_null(), "{report}");
+        assert!(wl["xdg_session_type"].is_string() || wl["xdg_session_type"].is_null(), "{report}");
+        assert!(wl["xdg_runtime_dir"].is_string() || wl["xdg_runtime_dir"].is_null(), "{report}");
+        assert!(wl["embedded_server_would_run"].is_boolean(), "{report}");
+        assert_eq!(
+            wl["embedded_server_would_run"],
+            crate::chrome::use_embedded_wayland(),
+            "{report}"
+        );
+        #[cfg(feature = "wayland")]
+        assert!(wl["runtime_dir"].is_string(), "{report}");
+        #[cfg(not(feature = "wayland"))]
+        assert!(wl["runtime_dir"].is_null(), "{report}");
+    }
+
+    #[test]
+    fn wayland_status_reports_missing_state_file() {
+        // Point the debug-state lookup at a path that does not exist.
+        // Same set/restore pattern as debug_state_path_parsing above.
+        let prev = std::env::var("TVJP_DEBUG_STATE").ok();
+        std::env::set_var("TVJP_DEBUG_STATE", "/tmp/tvjp-wayland-status-test-nonexistent.json");
+        let report = wayland_status_json();
+        match prev {
+            Some(v) => std::env::set_var("TVJP_DEBUG_STATE", v),
+            None => std::env::remove_var("TVJP_DEBUG_STATE"),
+        }
+        assert_eq!(report["tool"], "tvjp");
+        assert!(report["wayland"]["feature"].is_boolean(), "{report}");
+        let live = &report["live"];
+        assert_eq!(live["found"], false, "{report}");
+        assert_eq!(live["gui_running"], false, "{report}");
+        assert!(live["embedded_wayland"].is_null(), "{report}");
+        assert!(live["reason"].is_string(), "{report}");
+        assert_eq!(
+            live["debug_state_file"],
+            "/tmp/tvjp-wayland-status-test-nonexistent.json",
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn wayland_status_reads_embedded_server_from_state_file() {
+        // A synthetic debug-state file (as the GUI would write it)
+        // with an embedded_wayland object: the status must surface it.
+        let dir = std::env::temp_dir().join("tvjp-wl-status-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("debug-state.json");
+        std::fs::write(
+            &path,
+            r#"{"pid": 1, "web_tile": {"width": 960, "height": 470, "frame_serial": 42}, "chrome": {"active": true, "embedded_wayland": {"socket": "tvjp-wayland-123", "clients": 2, "toplevel_mapped": true, "socket_path": "/run/user/1000/tvjp-wayland-123", "frame_serial": 42}}}"#,
+        )
+        .unwrap();
+        let prev = std::env::var("TVJP_DEBUG_STATE").ok();
+        std::env::set_var("TVJP_DEBUG_STATE", path.to_str().unwrap());
+        let report = wayland_status_json();
+        match prev {
+            Some(v) => std::env::set_var("TVJP_DEBUG_STATE", v),
+            None => std::env::remove_var("TVJP_DEBUG_STATE"),
+        }
+        let live = &report["live"];
+        assert_eq!(live["found"], true, "{report}");
+        // pid 1 always exists, so gui_running is true here.
+        assert_eq!(live["gui_running"], true, "{report}");
+        assert_eq!(live["embedded_wayland"]["clients"], 2, "{report}");
+        assert_eq!(live["embedded_wayland"]["toplevel_mapped"], true, "{report}");
+        assert_eq!(live["embedded_wayland"]["frame_serial"], 42, "{report}");
+        assert_eq!(live["web_tile"]["frame_serial"], 42, "{report}");
+        assert!(live.get("reason").is_none(), "{report}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
